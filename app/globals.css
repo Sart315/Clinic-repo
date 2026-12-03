@@ -1,0 +1,276 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@theme inline {
+  --font-display: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-inter), var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-ibm-mono), ui-monospace, SFMono-Regular, monospace;
+
+  /* Royal Sapphire & Clean Clinical Alabaster Palette */
+  --color-canvas: #F8FAFC;
+  --color-surface: #FFFFFF;
+  --color-surface-soft: #EFF6FF;
+  --color-ink: #0F172A;
+  --color-muted: #475569;
+  --color-sapphire: #2E5BFF;
+  --color-sapphire-deep: #1D4ED8;
+  --color-periwinkle: #6B8EFF;
+  --color-amber-gold: #F59E0B;
+  --color-border-soft: #E2E8F0;
+}
+
+@layer base {
+  html {
+    background-color: #F8FAFC;
+    color: #0F172A;
+    scroll-behavior: smooth;
+    overflow-x: clip;
+    overscroll-behavior-y: none;
+  }
+
+  body {
+    background-color: #F8FAFC;
+    color: #0F172A;
+    font-family: var(--font-inter), var(--font-jakarta), system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-jakarta), system-ui, sans-serif;
+  }
+}
+
+/* Royal Cobalt (#2E5BFF) to Soft Periwinkle (#6B8EFF) Hero Canvas */
+.clinic-sapphire-hero {
+  background:
+    radial-gradient(circle at 78% 24%, rgba(165, 192, 255, 0.55) 0%, transparent 48%),
+    radial-gradient(circle at 22% 80%, rgba(30, 64, 175, 0.35) 0%, transparent 52%),
+    linear-gradient(125deg, #244EE8 0%, #2E5BFF 46%, #6B8EFF 100%);
+}
+
+/* Ultra-fine Architectural Grid Overlay (rgba(255,255,255,0.08)) */
+.clinic-architectural-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.085) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.085) 1px, transparent 1px);
+  background-size: 160px 160px;
+}
+
+@keyframes clinic-btn-shimmer {
+  0% {
+    transform: translate3d(-130%, 0, 0) skewX(-20deg);
+  }
+  35%,
+  100% {
+    transform: translate3d(230%, 0, 0) skewX(-20deg);
+  }
+}
+
+/* Crisp White Pill Button (#FFFFFF bg, #0F172A text) — Instant 165fps Tactile Response */
+.clinic-pill-white {
+  position: relative;
+  overflow: hidden;
+  background: #FFFFFF;
+  color: #0F172A;
+  touch-action: manipulation;
+  user-select: none;
+  box-shadow:
+    0 12px 26px -8px rgba(15, 23, 42, 0.26),
+    0 3px 8px -2px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 0 #FFFFFF;
+  transition:
+    transform 75ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 90ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 75ms ease;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.clinic-pill-white:hover {
+  transform: translate3d(0, -2px, 0);
+  background: #F8FAFC;
+  box-shadow:
+    0 18px 34px -10px rgba(15, 23, 42, 0.34),
+    0 5px 12px -3px rgba(15, 23, 42, 0.16);
+}
+
+.clinic-pill-white:active {
+  transform: translate3d(0, 0.5px, 0) scale(0.975);
+  transition-duration: 35ms;
+}
+
+/* Frosted Glass Hero Button — Instant 165fps Response */
+.clinic-pill-frosted {
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  touch-action: manipulation;
+  user-select: none;
+  box-shadow:
+    0 8px 20px -10px rgba(15, 23, 42, 0.2),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.32);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition:
+    transform 75ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 75ms ease,
+    border-color 75ms ease;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.clinic-pill-frosted:hover {
+  transform: translate3d(0, -1.5px, 0);
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.72);
+}
+
+.clinic-pill-frosted:active {
+  transform: translate3d(0, 0.5px, 0) scale(0.975);
+  transition-duration: 35ms;
+}
+
+/* Deep Sapphire 3D Tactile Button for Light Alabaster Surfaces — Instant 165fps Response */
+.clinic-btn-dynamic {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #2E5BFF 0%, #1D4ED8 60%, #1E40AF 100%);
+  color: #FFFFFF;
+  touch-action: manipulation;
+  user-select: none;
+  box-shadow:
+    0 12px 24px -8px rgba(29, 78, 216, 0.45),
+    0 3px 8px -2px rgba(30, 64, 175, 0.26),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.38),
+    inset 0 -2px 0 0 rgba(15, 23, 42, 0.35);
+  transition:
+    transform 75ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 90ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 75ms ease;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.clinic-btn-dynamic::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.24) 50%,
+    transparent 100%
+  );
+  animation: clinic-btn-shimmer 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+.clinic-btn-dynamic:hover {
+  transform: translate3d(0, -2px, 0);
+  filter: brightness(1.05);
+  box-shadow:
+    0 18px 32px -10px rgba(29, 78, 216, 0.58),
+    0 5px 12px -3px rgba(30, 64, 175, 0.32),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.5),
+    inset 0 -2px 0 0 rgba(15, 23, 42, 0.4);
+}
+
+.clinic-btn-dynamic:active {
+  transform: translate3d(0, 1px, 0) scale(0.975);
+  transition-duration: 35ms;
+}
+
+/* Tactile Secondary Alabaster Surface Button — Instant 165fps Response */
+.clinic-btn-secondary {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F1F5F9 100%);
+  color: #0F172A;
+  touch-action: manipulation;
+  user-select: none;
+  box-shadow:
+    0 5px 14px -6px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 0 #FFFFFF,
+    inset 0 -1.5px 0 0 rgba(15, 23, 42, 0.08);
+  transition:
+    transform 75ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 75ms ease,
+    box-shadow 90ms ease,
+    color 75ms ease;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.clinic-btn-secondary:hover {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow:
+    0 10px 20px -8px rgba(29, 78, 216, 0.18),
+    inset 0 1px 0 0 #FFFFFF;
+}
+
+.clinic-btn-secondary:active {
+  transform: translate3d(0, 0.5px, 0) scale(0.975);
+  transition-duration: 35ms;
+}
+
+/* Floating Service Toggle Chip — Instant 165fps Response */
+.clinic-floating-toggle {
+  touch-action: manipulation;
+  user-select: none;
+  transition:
+    transform 75ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 90ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 75ms ease,
+    background-color 75ms ease;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.clinic-floating-toggle:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+.clinic-floating-toggle:active {
+  transform: translate3d(0, 0, 0) scale(0.975);
+  transition-duration: 35ms;
+}
+
+/* Horizontal Swipe Dynamic Pop-Up Review Card */
+.clinic-review-popup-card {
+  touch-action: pan-x manipulation;
+  user-select: none;
+  transition:
+    transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 85ms ease;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.clinic-card-gpu {
+  contain: layout style;
+  transform: translate3d(0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .clinic-btn-dynamic::after {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+@media print {
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+}

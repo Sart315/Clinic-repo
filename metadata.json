@@ -1,0 +1,6 @@
+{
+  "name": "White-Label Minimalist Clinic Prototype",
+  "description": "Reusable white-label clinic website prototype with 3D scroll-video showcase, bilingual appointment booking, live IST countdown timer, and Google Sheets secretary queue.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
