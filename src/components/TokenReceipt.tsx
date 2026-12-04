@@ -21,6 +21,7 @@ export function TokenReceipt() {
     isLoadingSheet,
     latestReceipt,
     setLatestReceipt,
+    appointments,
     nextToken,
     expectedTime,
     bookedCount,
@@ -191,6 +192,70 @@ export function TokenReceipt() {
                 </p>
               </div>
             </div>
+          )}
+        </div>
+
+        {/* Auto-Updating Live Sheet Queue Table (Zero Manual Buttons) */}
+        <div
+          data-testid="live-sheet-queue-card"
+          className="mt-5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+              <FileSpreadsheet className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
+              <span>
+                {isHi
+                  ? `आज की लाइव शीट बुकिंग (${dailySheetName})`
+                  : `Today's Live Sheet Bookings (${dailySheetName})`}
+              </span>
+            </div>
+            <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#1D4ED8]">
+              {isLoadingSheet || nextToken === null
+                ? 'Loading…'
+                : isHi
+                  ? `अगला: #${nextToken}`
+                  : `Next: #${nextToken}`}
+            </span>
+          </div>
+
+          {isLoadingSheet ? (
+            <p className="mt-2 text-xs text-[#64748B]">
+              {isHi
+                ? 'गूगल शीट से आज की बुकिंग सूची लोड हो रही है…'
+                : 'Loading today’s live bookings from Google Sheets…'}
+            </p>
+          ) : appointments.length === 0 ? (
+            <p className="mt-2 text-xs text-[#64748B]">
+              {isHi
+                ? 'आज की शीट में अभी कोई बुकिंग नहीं है। पहली बुकिंग टोकन #1 से शुरू होगी।'
+                : 'No bookings in today’s sheet yet. First booking starts at Token #1.'}
+            </p>
+          ) : (
+            <ul className="mt-2.5 max-h-36 space-y-1.5 overflow-y-auto pr-1">
+              {appointments.map((apt) => (
+                <li
+                  key={apt.id || `sheet-row-${apt.tokenNo}`}
+                  data-testid={`live-sheet-row-${apt.tokenNo}`}
+                  className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex h-6 min-w-[32px] items-center justify-center rounded-lg bg-[#EFF6FF] px-1.5 font-mono text-xs font-extrabold text-[#1D4ED8]">
+                      #{apt.tokenNo}
+                    </span>
+                    <div>
+                      <p className="font-bold text-[#0F172A]">{apt.patientName}</p>
+                      <p className="text-[10px] text-[#64748B]">{apt.problem}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-mono text-xs font-bold text-[#0F172A]">
+                      {apt.expectedTime}
+                    </p>
+                    <p className="text-[10px] font-semibold text-[#15803D]">{apt.status}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
 

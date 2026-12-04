@@ -221,6 +221,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
           name: input.patientName,
           phone: input.mobile,
           problem: input.problem,
+          currentSettings: settings,
         });
         // Immediately re-fetch GET (?t=${Date.now()}) so the next patient sees the updated nextToken
         await refreshLiveSheetState();
@@ -231,7 +232,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         setIsSubmittingBooking(false);
       }
     },
-    [isBookingOpen, refreshLiveSheetState]
+    [isBookingOpen, refreshLiveSheetState, settings]
   );
 
   const openAdminEditModal = useCallback(() => {

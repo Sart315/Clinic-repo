@@ -30,6 +30,7 @@ export function SecretarySheetPreview() {
     settings,
     saveClinicSettings,
     dailySheetName,
+    appointments,
     nextToken,
     expectedTime,
     bookedCount,
@@ -135,7 +136,7 @@ export function SecretarySheetPreview() {
             </div>
 
             {/* Live Queue Status Bar (Read-only from Google Sheets GET response) */}
-            <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 text-xs">
+            <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 text-xs">
               <div className="flex items-center gap-2 text-[#0F172A]">
                 <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#2F4841]" aria-hidden="true" />
                 {isLoadingSheet || nextToken === null ? (
@@ -150,6 +151,25 @@ export function SecretarySheetPreview() {
                   </span>
                 )}
               </div>
+
+              {!isLoadingSheet && appointments.length > 0 && (
+                <ul className="mt-2 max-h-24 space-y-1 overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-2">
+                  {appointments.map((apt) => (
+                    <li
+                      key={apt.id || `admin-apt-${apt.tokenNo}`}
+                      className="flex items-center justify-between rounded-lg bg-[#F8FAFC] px-2.5 py-1 text-[11px]"
+                    >
+                      <span className="font-bold text-[#0F172A]">
+                        <strong className="font-mono text-[#1D4ED8]">#{apt.tokenNo}</strong>{' '}
+                        {apt.patientName}
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold text-[#475569]">
+                        {apt.expectedTime}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <form onSubmit={handleSave} className="space-y-4 p-5">

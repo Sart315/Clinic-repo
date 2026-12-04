@@ -36,6 +36,11 @@ export interface SheetSyncState {
   dailySheetName: string;
 }
 
+// In-memory session cache of confirmed bookings during current tab session so the
+// Live Sheet Queue table displays booked rows even if the deployed Apps Script
+// omits the `appointments` array in its GET response.
+let sessionConfirmedAppointments: AppointmentRecord[] = [];
+
 export function getDefaultSettings(): ClinicSettings {
   return {
     dailyLimit: Math.min(300, clinicConfig.opd.dailyLimit || 80),
@@ -45,6 +50,28 @@ export function getDefaultSettings(): ClinicSettings {
     bookingOpenTime: normalizeTime24(clinicConfig.opd.bookingOpenTimeIST, '07:00'),
     bookingCloseTime: '09:00',
   };
+}
+
+/**
+ * Sanitizes a token number returned by Google Apps Script in case a Date cell
+ * in Column A ("2026-12-04" = 1796322600000 ms) caused `Number(row[0])` in Apps Script
+ * to add 1796322600000 to the token number.
+ */
+export function sanitizeBackendTokenNumber(
+  rawToken: unknown,
+  bookedCount: number,
+  isNextToken: boolean
+): number {
+  const fallback = isNextToken ? Math.max(1, bookedCount + 1) : Math.max(1, bookedCount);
+  if (typeof rawToken !== 'number' || !Number.isFinite(rawToken) || rawToken < 1) {
+    return fallback;
+  }
+  const intTok = Math.floor(rawToken);
+  // If rawToken is > 100000, it was corrupted by a Date timestamp in Column A
+  if (intTok > 100000) {
+    return fallback;
+  }
+  return intTok;
 }
 
 export function parseBackendSettings(
@@ -127,8 +154,103 @@ export function parseBackendSettings(
   return { rawSettings, settings };
 }
 
+function buildDisplayAppointments(
+  payload: Record<string, unknown>,
+  bookedCount: number,
+  dailySheetName: string,
+  settings: ClinicSettings
+): AppointmentRecord[] {
+  const rawList = Array.isArray(payload.appointments)
+    ? payload.appointments
+    : Array.isArray(payload.bookings)
+      ? payload.bookings
+      : Array.isArray(payload.rows)
+        ? payload.rows
+        : null;
+
+  if (rawList && rawList.length > 0) {
+    return rawList.map((item, idx) => {
+      const rec = (item || {}) as Record<string, unknown>;
+      const tok = sanitizeBackendTokenNumber(
+        rec.tokenNo ?? rec.token ?? rec.Token,
+        idx + 1,
+        false
+      );
+      return {
+        id: String(rec.id || `apt-${dailySheetName}-${tok}`),
+        date: dailySheetName,
+        tokenNo: tok,
+        patientName: String(rec.patientName ?? rec.name ?? rec.Name ?? `Patient #${tok}`),
+        mobile: String(rec.mobile ?? rec.phone ?? rec.Phone ?? ''),
+        problem: String(rec.problem ?? rec.Problem ?? 'OPD Consultation'),
+        expectedTime:
+          typeof rec.expectedTime === 'string' && rec.expectedTime.trim()
+            ? rec.expectedTime.trim()
+            : calculateExpectedTime(settings.opdStartTime, tok, settings.patientsPerHour),
+        status:
+          rec.status === 'Completed' || rec.status === 'In Consultation'
+            ? rec.status
+            : 'Waiting',
+        createdAt: String(rec.createdAt || ''),
+      };
+    });
+  }
+
+  // If the deployed Apps Script GET response only returns `bookedCount` and `nextToken`
+  // without an `appointments` array, synthesize the live table rows from `bookedCount`
+  // merged with any bookings confirmed in this browser session so the table always updates!
+  if (bookedCount <= 0) {
+    sessionConfirmedAppointments = [];
+    return [];
+  }
+
+  const byToken = new Map<number, AppointmentRecord>();
+  for (const item of sessionConfirmedAppointments) {
+    if (item.date === dailySheetName && item.tokenNo >= 1 && item.tokenNo <= bookedCount) {
+      byToken.set(item.tokenNo, {
+        ...item,
+        expectedTime: calculateExpectedTime(
+          settings.opdStartTime,
+          item.tokenNo,
+          settings.patientsPerHour
+        ),
+      });
+    }
+  }
+
+  const merged: AppointmentRecord[] = [];
+  for (let tok = 1; tok <= bookedCount; tok++) {
+    const existing = byToken.get(tok);
+    if (existing) {
+      merged.push(existing);
+    } else {
+      merged.push({
+        id: `sheet-row-${dailySheetName}-${tok}`,
+        date: dailySheetName,
+        tokenNo: tok,
+        patientName: `Booked in Google Sheet (Row #${tok})`,
+        mobile: '',
+        problem: 'Synced from Google Sheet',
+        expectedTime: calculateExpectedTime(
+          settings.opdStartTime,
+          tok,
+          settings.patientsPerHour
+        ),
+        status: 'Waiting',
+        createdAt: '',
+      });
+    }
+  }
+  return merged;
+}
+
 function parseBackendStatePayload(payload: Record<string, unknown>): SheetSyncState {
   const { dateString } = getISTDateComponents();
+  const dailySheetName =
+    typeof payload.date === 'string' && payload.date.trim()
+      ? payload.date.trim()
+      : dateString;
+
   const rawSettingsObj =
     payload.settings && typeof payload.settings === 'object'
       ? (payload.settings as Record<string, unknown>)
@@ -143,10 +265,10 @@ function parseBackendStatePayload(payload: Record<string, unknown>): SheetSyncSt
         ? Math.max(0, Math.floor(payload.totalTodayRows))
         : 0;
 
-  const nextToken =
-    typeof payload.nextToken === 'number' && Number.isFinite(payload.nextToken) && payload.nextToken >= 1
-      ? Math.floor(payload.nextToken)
-      : bookedCount + 1;
+  const rawNextToken = payload.nextToken;
+  const wasCorruptedTimestamp =
+    typeof rawNextToken === 'number' && rawNextToken > 100000;
+  const nextToken = sanitizeBackendTokenNumber(rawNextToken, bookedCount, true);
 
   const dailyLimit =
     typeof payload.dailyLimit === 'number' && Number.isFinite(payload.dailyLimit) && payload.dailyLimit >= 1
@@ -159,7 +281,9 @@ function parseBackendStatePayload(payload: Record<string, unknown>): SheetSyncSt
       : Math.max(0, dailyLimit - bookedCount);
 
   const expectedTime =
-    typeof payload.expectedTime === 'string' && payload.expectedTime.trim()
+    !wasCorruptedTimestamp &&
+    typeof payload.expectedTime === 'string' &&
+    payload.expectedTime.trim()
       ? payload.expectedTime.trim()
       : calculateExpectedTime(settings.opdStartTime, nextToken, settings.patientsPerHour);
 
@@ -171,9 +295,12 @@ function parseBackendStatePayload(payload: Record<string, unknown>): SheetSyncSt
       ? payload.isBookingOpen
       : settings.bookingStatus === 'OPEN' && withinWindow && remainingSlots > 0;
 
-  const rawAppointments = Array.isArray(payload.appointments)
-    ? (payload.appointments as AppointmentRecord[])
-    : [];
+  const appointments = buildDisplayAppointments(
+    payload,
+    bookedCount,
+    dailySheetName,
+    settings
+  );
 
   return {
     nextToken,
@@ -191,11 +318,8 @@ function parseBackendStatePayload(payload: Record<string, unknown>): SheetSyncSt
       ...settings,
       dailyLimit,
     },
-    appointments: rawAppointments,
-    dailySheetName:
-      typeof payload.date === 'string' && payload.date.trim()
-        ? payload.date.trim()
-        : dateString,
+    appointments,
+    dailySheetName,
   };
 }
 
@@ -209,7 +333,6 @@ export const sheetService = {
     try {
       const res = await fetch(`${SCRIPT_URL}?t=${cacheBuster}`, {
         method: 'GET',
-        cache: 'no-store',
       });
       const text = await res.text();
       if (res.ok && text.trim().startsWith('{')) {
@@ -217,7 +340,7 @@ export const sheetService = {
         return parseBackendStatePayload(payload);
       }
     } catch {
-      // If direct browser fetch encounters a Google redirect CORS block, use server-side proxy
+      // Fallback to server-side proxy if direct browser fetch fails
     }
 
     const proxyRes = await fetch(`/api/sheets?t=${cacheBuster}`, {
@@ -240,6 +363,7 @@ export const sheetService = {
     name: string;
     phone: string;
     problem: string;
+    currentSettings?: ClinicSettings;
   }): Promise<{
     token: number;
     expectedTime: string;
@@ -278,7 +402,7 @@ export const sheetService = {
         responseData = JSON.parse(text) as Record<string, unknown>;
       }
     } catch {
-      // Fallback to server-side proxy if direct POST hits Google CORS redirect
+      // Fallback to server-side proxy if direct POST fails
     }
 
     if (!responseData) {
@@ -297,24 +421,40 @@ export const sheetService = {
       throw new Error(responseData.error);
     }
 
-    const confirmedToken =
-      typeof responseData.token === 'number'
-        ? responseData.token
-        : typeof responseData.tokenNo === 'number'
-          ? responseData.tokenNo
-          : typeof responseData.nextToken === 'number'
-            ? Math.max(1, responseData.nextToken - 1)
-            : 1;
+    const returnedBookedCount =
+      typeof responseData.bookedCount === 'number' && responseData.bookedCount >= 1
+        ? Math.floor(responseData.bookedCount)
+        : 1;
 
+    const rawToken = responseData.token ?? responseData.tokenNo;
+    const wasCorrupted = typeof rawToken === 'number' && rawToken > 100000;
+    const confirmedToken = sanitizeBackendTokenNumber(
+      rawToken,
+      returnedBookedCount,
+      false
+    );
+
+    const activeSettings = input.currentSettings || getDefaultSettings();
     const confirmedExpectedTime =
-      typeof responseData.expectedTime === 'string' && responseData.expectedTime.trim()
+      !wasCorrupted &&
+      typeof responseData.expectedTime === 'string' &&
+      responseData.expectedTime.trim()
         ? responseData.expectedTime.trim()
-        : '09:30 AM IST';
+        : calculateExpectedTime(
+            activeSettings.opdStartTime,
+            confirmedToken,
+            activeSettings.patientsPerHour
+          );
 
     const { dateString } = getISTDateComponents();
+    const sheetDate =
+      typeof responseData.date === 'string' && responseData.date.trim()
+        ? responseData.date.trim()
+        : dateString;
+
     const appointment: AppointmentRecord = {
-      id: `apt-${dateString}-${confirmedToken}-${Date.now()}`,
-      date: dateString,
+      id: `apt-${sheetDate}-${confirmedToken}-${Date.now()}`,
+      date: sheetDate,
       tokenNo: confirmedToken,
       patientName: cleanName,
       mobile: cleanPhone,
@@ -323,6 +463,11 @@ export const sheetService = {
       status: 'Waiting',
       createdAt: new Date().toISOString(),
     };
+
+    sessionConfirmedAppointments = [
+      ...sessionConfirmedAppointments.filter((a) => a.tokenNo !== confirmedToken),
+      appointment,
+    ];
 
     return {
       token: confirmedToken,

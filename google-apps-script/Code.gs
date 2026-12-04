@@ -5,26 +5,16 @@
  * Web App URL:
  * https://script.google.com/macros/s/AKfycbwoJABLcQI_Et28C-MDAGRAv6K62AmCgfBesRIFRUzTL_33tSVDMy7zSQssO6Bbmxco/exec
  *
- * Features:
- * 1. Google Sheets is the ONLY source of truth (never resets to Token 1 mid-day).
- * 2. Automatic daily sheet tab creation (YYYY-MM-DD), 7-day history cleanup,
- *    and Weekly_Recap update when the first booking of the day arrives.
- * 3. GET ?t=... returns:
- *    {
- *      nextToken, bookedCount, dailyLimit, remainingSlots,
- *      expectedTime, withinWindow, isBookingOpen,
- *      settings: {
- *        Booking_Start_Time, Booking_End_Time, OPD_Start_Time,
- *        Daily_Limit, Patients_Per_Hour, Booking_Status
- *      },
- *      appointments
- *    }
- * 4. POST { name, phone, problem } books the next token using LockService
- *    and returns { token, expectedTime }.
- * 5. POST { action: "updateSettings", email: "shivathakur007551@gmail.com",
- *    Booking_Start_Time, Booking_End_Time, OPD_Start_Time, Daily_Limit,
- *    Patients_Per_Hour, Booking_Status } updates Settings in 24h HH:mm format
- *    while preserving same-day bookedCount and nextToken continuity.
+ * Key Fixes Included:
+ * 1. Prevents Date cells in Column A (e.g., "2026-12-04" = 1796322600000 ms)
+ *    from ever being parsed as a 1.79-trillion token number.
+ * 2. Formats Column A as integer ("0") so Google Sheets never turns Token #1
+ *    into a Date.
+ * 3. Updates BOTH Booking_Start_Time / Booking_End_Time and
+ *    Booking_Open_Time / Booking_Close_Time in the Settings tab so old and
+ *    new setting rows never conflict.
+ * 4. Returns full `appointments` array in GET and POST so the website's live
+ *    booking table updates automatically.
  * ============================================================================
  */
 
@@ -69,14 +59,14 @@ function isTimeWithinWindow(nowHHmm, startHHmm, endHHmm) {
   if (startMin < endMin) {
     return nowMin >= startMin && nowMin < endMin;
   }
-  // Cross-midnight window (e.g., 21:00 to 09:00)
   return nowMin >= startMin || nowMin < endMin;
 }
 
 function calculateExpectedTimeIST(opdStartHHmm, tokenNumber, patientsPerHour) {
   var startMin = timeToMinutes(normalizeHHmm(opdStartHHmm, '09:30'));
   var pph = Math.max(1, parseInt(patientsPerHour, 10) || 8);
-  var offsetMinutes = Math.round(((Math.max(1, tokenNumber) - 1) * 60) / pph);
+  var safeToken = tokenNumber > 0 && tokenNumber <= 10000 ? tokenNumber : 1;
+  var offsetMinutes = Math.round(((safeToken - 1) * 60) / pph);
   var totalMin = (startMin + offsetMinutes) % (24 * 60);
   var h24 = Math.floor(totalMin / 60);
   var min = totalMin % 60;
@@ -85,6 +75,22 @@ function calculateExpectedTimeIST(opdStartHHmm, tokenNumber, patientsPerHour) {
   var hStr = h12 < 10 ? '0' + h12 : '' + h12;
   var mStr = min < 10 ? '0' + min : '' + min;
   return hStr + ':' + mStr + ' ' + period + ' IST';
+}
+
+function parseSafeTokenCell(cell) {
+  if (cell === null || cell === undefined || cell === '') return null;
+  if (Object.prototype.toString.call(cell) === '[object Date]') return null;
+  if (typeof cell === 'number') {
+    if (cell >= 1 && cell <= 10000) return Math.floor(cell);
+    return null;
+  }
+  var str = String(cell).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return null;
+  var cleaned = str.replace(/^#/, '').trim();
+  if (!/^\d+$/.test(cleaned)) return null;
+  var num = parseInt(cleaned, 10);
+  if (!isNaN(num) && num >= 1 && num <= 10000) return num;
+  return null;
 }
 
 function ensureSettingsSheet(ss) {
@@ -116,11 +122,23 @@ function readSettingsFromSheet(ss) {
   var bookingStatus = bookingStatusRaw === 'CLOSED' ? 'CLOSED' : 'OPEN';
 
   return {
-    Booking_Start_Time: normalizeHHmm(map['Booking_Start_Time'] || map['bookingOpenTime'], '07:00'),
-    Booking_End_Time: normalizeHHmm(map['Booking_End_Time'] || map['bookingCloseTime'], '09:00'),
+    Booking_Start_Time: normalizeHHmm(
+      map['Booking_Start_Time'] || map['Booking_Open_Time'] || map['bookingOpenTime'],
+      '07:00'
+    ),
+    Booking_End_Time: normalizeHHmm(
+      map['Booking_End_Time'] || map['Booking_Close_Time'] || map['bookingCloseTime'],
+      '09:00'
+    ),
     OPD_Start_Time: normalizeHHmm(map['OPD_Start_Time'] || map['opdStartTime'], '09:30'),
-    Daily_Limit: Math.max(1, Math.min(300, parseInt(map['Daily_Limit'] || map['dailyLimit'], 10) || 80)),
-    Patients_Per_Hour: Math.max(1, Math.min(60, parseInt(map['Patients_Per_Hour'] || map['patientsPerHour'], 10) || 8)),
+    Daily_Limit: Math.max(
+      1,
+      Math.min(300, parseInt(map['Daily_Limit'] || map['dailyLimit'], 10) || 80)
+    ),
+    Patients_Per_Hour: Math.max(
+      1,
+      Math.min(60, parseInt(map['Patients_Per_Hour'] || map['patientsPerHour'], 10) || 8)
+    ),
     Booking_Status: bookingStatus,
   };
 }
@@ -128,23 +146,39 @@ function readSettingsFromSheet(ss) {
 function writeSettingsToSheet(ss, payload) {
   var current = readSettingsFromSheet(ss);
   var next = {
-    Booking_Start_Time: normalizeHHmm(payload.Booking_Start_Time, current.Booking_Start_Time),
-    Booking_End_Time: normalizeHHmm(payload.Booking_End_Time, current.Booking_End_Time),
+    Booking_Start_Time: normalizeHHmm(
+      payload.Booking_Start_Time || payload.Booking_Open_Time,
+      current.Booking_Start_Time
+    ),
+    Booking_End_Time: normalizeHHmm(
+      payload.Booking_End_Time || payload.Booking_Close_Time,
+      current.Booking_End_Time
+    ),
     OPD_Start_Time: normalizeHHmm(payload.OPD_Start_Time, current.OPD_Start_Time),
-    Daily_Limit: Math.max(1, Math.min(300, parseInt(payload.Daily_Limit, 10) || current.Daily_Limit)),
-    Patients_Per_Hour: Math.max(1, Math.min(60, parseInt(payload.Patients_Per_Hour, 10) || current.Patients_Per_Hour)),
+    Daily_Limit: Math.max(
+      1,
+      Math.min(300, parseInt(payload.Daily_Limit, 10) || current.Daily_Limit)
+    ),
+    Patients_Per_Hour: Math.max(
+      1,
+      Math.min(60, parseInt(payload.Patients_Per_Hour, 10) || current.Patients_Per_Hour)
+    ),
     Booking_Status:
-      String(payload.Booking_Status || current.Booking_Status).trim().toUpperCase() === 'CLOSED'
+      String(payload.Booking_Status || current.Booking_Status)
+        .trim()
+        .toUpperCase() === 'CLOSED'
         ? 'CLOSED'
         : 'OPEN',
   };
 
   var sheet = ensureSettingsSheet(ss);
   sheet.clearContents();
-  sheet.getRange(1, 1, 7, 2).setValues([
+  sheet.getRange(1, 1, 9, 2).setValues([
     ['Key', 'Value'],
     ['Booking_Start_Time', "'" + next.Booking_Start_Time],
     ['Booking_End_Time', "'" + next.Booking_End_Time],
+    ['Booking_Open_Time', "'" + next.Booking_Start_Time],
+    ['Booking_Close_Time', "'" + next.Booking_End_Time],
     ['OPD_Start_Time', "'" + next.OPD_Start_Time],
     ['Daily_Limit', next.Daily_Limit],
     ['Patients_Per_Hour', next.Patients_Per_Hour],
@@ -153,9 +187,6 @@ function writeSettingsToSheet(ss, payload) {
   return next;
 }
 
-/**
- * Automatic 7-day history cleanup and Weekly Recap update when a new daily sheet is created.
- */
 function runAutomaticDailyMaintenance(ss, todayIST) {
   var allSheets = ss.getSheets();
   var cutoffMs = new Date().getTime() - 7 * 24 * 60 * 60 * 1000;
@@ -217,13 +248,16 @@ function readTodayQueue(ss, todayIST, settings) {
     if (!nonEmpty) continue;
 
     bookedCount++;
-    var parsedToken = parseInt(String(row[0] || '').replace(/[^0-9]/g, ''), 10);
-    var tokenNo = !isNaN(parsedToken) && parsedToken > 0 ? parsedToken : bookedCount;
+    // Safely check Column A (new format) or Column B (if Column A was a Date in an older row)
+    var tokA = parseSafeTokenCell(row[0]);
+    var tokB = parseSafeTokenCell(row[1]);
+    var tokenNo = tokA !== null ? tokA : tokB !== null ? tokB : bookedCount;
     if (tokenNo > highestToken) highestToken = tokenNo;
 
-    var name = String(row[1] || 'Patient').trim();
-    var phone = String(row[2] || '').trim();
-    var problem = String(row[3] || 'General Consultation').trim();
+    var isOldFormat = tokA === null && tokB !== null;
+    var name = String((isOldFormat ? row[2] : row[1]) || 'Patient').trim();
+    var phone = String((isOldFormat ? row[3] : row[2]) || '').trim();
+    var problem = String((isOldFormat ? row[4] : row[3]) || 'General Consultation').trim();
     var expectedTime = calculateExpectedTimeIST(
       settings.OPD_Start_Time,
       tokenNo,
@@ -238,8 +272,8 @@ function readTodayQueue(ss, todayIST, settings) {
       mobile: phone,
       problem: problem,
       expectedTime: expectedTime,
-      status: String(row[5] || 'Waiting').trim(),
-      createdAt: String(row[6] || ''),
+      status: String((isOldFormat ? row[6] : row[5]) || 'Waiting').trim(),
+      createdAt: String((isOldFormat ? row[7] : row[6]) || ''),
     });
   }
 
@@ -276,6 +310,7 @@ function buildStatePayload(ss) {
     settings.Booking_Status === 'OPEN' && withinWindow && remainingSlots > 0;
 
   return {
+    success: true,
     status: 'ok',
     date: todayIST,
     nextToken: nextToken,
@@ -354,10 +389,10 @@ function doPost(e) {
       return jsonResponse({ error: 'Please provide valid name, 10-digit phone, and problem.' });
     }
 
-    // Automatic sheet creation, 7-day cleanup, and Weekly Recap on first booking of the day
     var sheet = ss.getSheetByName(todayIST);
     if (!sheet) {
       sheet = ss.insertSheet(todayIST);
+      sheet.getRange('A:A').setNumberFormat('0');
       sheet.appendRow([
         'Token',
         'Name',
@@ -368,6 +403,8 @@ function doPost(e) {
         'Timestamp',
       ]);
       runAutomaticDailyMaintenance(ss, todayIST);
+    } else {
+      sheet.getRange('A:A').setNumberFormat('0');
     }
 
     var assignedToken = queue.nextToken;
