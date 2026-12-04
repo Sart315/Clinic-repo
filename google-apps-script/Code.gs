@@ -1,26 +1,22 @@
 /**
  * ============================================================================
- * GOOGLE APPS SCRIPT — LIVE CLINIC QUEUE & ANTI-COLLISION TOKEN ENGINE
+ * GOOGLE APPS SCRIPT — AUTOMATIC DAILY SHEET TAB & LIVE ANTI-COLLISION ENGINE
  * File: google-apps-script/Code.gs
  * ============================================================================
  *
- * HOW TO DEPLOY IN YOUR GOOGLE SHEET:
- * 1. Open your Google Sheet -> Extensions -> Apps Script.
- * 2. Paste this entire file into Code.gs and click Save.
- * 3. Update ADMIN_EMAILS below with the doctor/admin Gmail address(es).
- * 4. Click "Deploy" -> "New deployment" -> Type: "Web app".
- * 5. Set "Execute as: Me" and "Who has access: Anyone".
- * 6. Copy the Web App URL (`https://script.google.com/macros/s/.../exec`)
- *    and set it as VITE_APPS_SCRIPT_URL in your .env file.
+ * KEY FEATURES:
+ * 1. AUTOMATIC DAILY SHEET TAB: Every new day in IST (Asia/Kolkata), automatically
+ *    creates a separate Google Sheet tab named after today's date (e.g. "2026-12-04")
+ *    starting cleanly from Token #1.
+ * 2. LIVE MANUAL ENTRY RECHECK: If the secretary manually types a walk-in patient
+ *    or token number directly into today's sheet tab, the script scans all of today's
+ *    rows and assigns the next available token (`Math.max(highestTokenNo, totalTodayRows) + 1`)
+ *    and recalculates the live Expected Appointment Time.
+ * 3. EDITABLE BOOKING WINDOW: Supports any booking window set from the website's
+ *    Admin Edit panel (including daytime, evening, or cross-midnight windows).
  */
 
 var IST_TIMEZONE = 'Asia/Kolkata';
-
-// Whitelisted Admin Google Accounts allowed to modify clinic settings
-var ADMIN_EMAILS = [
-  'shivathakur007551@gmail.com',
-  'doctor@example.com'
-];
 
 var DEFAULT_SETTINGS = {
   Daily_Limit: 80,
@@ -33,7 +29,8 @@ var DEFAULT_SETTINGS = {
 
 /**
  * Handles GET requests: ?action=getState
- * Returns live settings, today's IST appointments, totalTodayRows, and smart nextTokenNumber.
+ * Automatically ensures today's separate sheet tab (YYYY-MM-DD) exists and returns
+ * live settings, today's appointments, highestTokenNo, totalTodayRows, and nextTokenNo.
  */
 function doGet(e) {
   try {
@@ -42,6 +39,7 @@ function doGet(e) {
     return jsonResponse({
       ok: true,
       dateIST: state.todayIST,
+      dailySheetName: state.dailySheetName,
       timeIST: state.nowTimeIST,
       settings: state.settings,
       appointments: state.appointments,
@@ -59,13 +57,12 @@ function doGet(e) {
 
 /**
  * Handles POST requests:
- * - action: "bookAppointment" (Public patient token booking with LockService + live recheck)
- * - action: "updateSettings"  (Protected by verified Google ID Token / OAuth Token)
+ * - action: "bookAppointment" (Live recheck + LockService concurrency lock + writes to today's sheet tab)
+ * - action: "updateSettings"  (Updates Settings tab immediately from the Admin Edit panel)
  */
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
-    // Wait up to 15 seconds for exclusive concurrency lock so simultaneous bookings never collide
     lock.waitLock(15000);
   } catch (lockErr) {
     return jsonResponse({
@@ -100,11 +97,45 @@ function doPost(e) {
 }
 
 /**
- * Live Recheck + Smart Next-Token Booking Handler (Protected by LockService)
+ * Live Recheck + Smart Next-Token Booking Handler (Writes to Today's Automatic Sheet Tab)
  */
 function handleBookAppointment(ss, payload) {
   var state = buildLiveClinicState(ss);
   var settings = state.settings;
+
+  // Respect any updated booking window passed from the website's Admin Edit panel
+  if (payload.currentSettings) {
+    if (payload.currentSettings.bookingOpenTime) {
+      settings.bookingOpenTime = formatSheetTimeCell(
+        payload.currentSettings.bookingOpenTime,
+        settings.bookingOpenTime
+      );
+    }
+    if (payload.currentSettings.bookingCloseTime) {
+      settings.bookingCloseTime = formatSheetTimeCell(
+        payload.currentSettings.bookingCloseTime,
+        settings.bookingCloseTime
+      );
+    }
+    if (payload.currentSettings.opdStartTime) {
+      settings.opdStartTime = formatSheetTimeCell(
+        payload.currentSettings.opdStartTime,
+        settings.opdStartTime
+      );
+    }
+    if (payload.currentSettings.patientsPerHour) {
+      settings.patientsPerHour = Math.max(
+        1,
+        parseInt(payload.currentSettings.patientsPerHour, 10) || settings.patientsPerHour
+      );
+    }
+    if (payload.currentSettings.dailyLimit) {
+      settings.dailyLimit = Math.max(
+        1,
+        parseInt(payload.currentSettings.dailyLimit, 10) || settings.dailyLimit
+      );
+    }
+  }
 
   // 1. Check manual Stop / Resume Booking toggle
   if (settings.bookingStatus !== 'OPEN') {
@@ -115,30 +146,30 @@ function handleBookAppointment(ss, payload) {
     });
   }
 
-  // 2. Enforce strict server-side 07:00 AM to 09:00 AM IST booking window
+  // 2. Check IST booking window (supports daytime, evening, and cross-midnight windows)
   var nowMins = parseHHMMToMinutes(state.nowTimeIST, 0);
   var openMins = parseHHMMToMinutes(settings.bookingOpenTime || '07:00', 7 * 60);
   var closeMins = parseHHMMToMinutes(settings.bookingCloseTime || '09:00', 9 * 60);
 
-  if (nowMins < openMins) {
-    return jsonResponse({
-      ok: false,
-      code: 'BEFORE_BOOKING_WINDOW',
-      error: 'Booking opens at ' + formatMinutesTo12h(openMins) + ' IST.'
-    });
+  var isWindowOpen = false;
+  if (openMins === closeMins) {
+    isWindowOpen = true;
+  } else if (openMins < closeMins) {
+    isWindowOpen = nowMins >= openMins && nowMins < closeMins;
+  } else {
+    // Cross-midnight window (e.g. 21:00 to 09:00)
+    isWindowOpen = nowMins >= openMins || nowMins < closeMins;
   }
 
-  if (nowMins >= closeMins) {
+  if (!isWindowOpen) {
     return jsonResponse({
       ok: false,
-      code: 'AFTER_BOOKING_WINDOW',
+      code: 'OUTSIDE_BOOKING_WINDOW',
       error:
-        "Today's booking window (" +
+        'Booking window is ' +
         formatMinutesTo12h(openMins) +
-        ' - ' +
+        ' – ' +
         formatMinutesTo12h(closeMins) +
-        ' IST) is closed. Next booking opens tomorrow at ' +
-        formatMinutesTo12h(openMins) +
         ' IST.'
     });
   }
@@ -152,7 +183,7 @@ function handleBookAppointment(ss, payload) {
     });
   }
 
-  // 4. Validate & sanitize patient inputs (prevent formula injection =, +, -, @)
+  // 4. Validate & sanitize patient inputs
   var patientName = sanitizeSheetCell(payload.patientName, 80);
   var mobile = normalizeIndianMobile(payload.mobile);
   var problem = sanitizeSheetCell(payload.problem || payload.selectedSymptom, 140);
@@ -167,7 +198,7 @@ function handleBookAppointment(ss, payload) {
     return jsonResponse({ ok: false, error: 'Please select a symptom or health problem.' });
   }
 
-  // 5. Check duplicate 10-digit mobile number for today's IST date
+  // 5. Check duplicate 10-digit mobile number in today's sheet tab
   for (var i = 0; i < state.appointments.length; i++) {
     if (normalizeIndianMobile(state.appointments[i].mobile) === mobile) {
       return jsonResponse({
@@ -178,7 +209,7 @@ function handleBookAppointment(ss, payload) {
     }
   }
 
-  // 6. Smart Next-Token Assignment: Math.max(highestTokenNo, totalTodayRows) + 1
+  // 6. Smart Next-Token Assignment: starts at Token #1 on empty sheet, or next after any manual sheet entry
   var assignedToken = Math.max(state.highestTokenNo, state.totalTodayRows) + 1;
   var expectedTime = calculateExpectedTimeIST(
     settings.opdStartTime,
@@ -189,8 +220,7 @@ function handleBookAppointment(ss, payload) {
   var timestampISO = Utilities.formatDate(new Date(), IST_TIMEZONE, "yyyy-MM-dd'T'HH:mm:ss'+05:30'");
   var recordId = 'apt-' + state.todayIST + '-' + assignedToken + '-' + new Date().getTime();
 
-  var appointmentsSheet = ensureAppointmentsSheet(ss);
-  appointmentsSheet.appendRow([
+  var rowValues = [
     state.todayIST,
     assignedToken,
     patientName,
@@ -200,7 +230,11 @@ function handleBookAppointment(ss, payload) {
     'Waiting',
     timestampISO,
     recordId
-  ]);
+  ];
+
+  // Write to Today's Automatic Separate Daily Sheet Tab (e.g. "2026-12-04")
+  var dailySheet = ensureDailyAppointmentsSheet(ss, state.todayIST);
+  dailySheet.appendRow(rowValues);
 
   var createdRecord = {
     id: recordId,
@@ -217,35 +251,27 @@ function handleBookAppointment(ss, payload) {
   var updatedState = buildLiveClinicState(ss);
   return jsonResponse({
     ok: true,
+    dailySheetName: updatedState.dailySheetName,
     tokenNo: assignedToken,
     expectedTime: expectedTime,
     appointment: createdRecord,
     settings: updatedState.settings,
     appointments: updatedState.appointments,
-    totalTodayRows: updatedState.totalTodayRows
+    totalTodayRows: updatedState.totalTodayRows,
+    highestTokenNo: updatedState.highestTokenNo,
+    nextTokenNo: updatedState.nextTokenNo
   });
 }
 
 /**
- * Protected Admin Settings Update Handler
- * Verifies the Google ID Token / OAuth Access Token with Google's tokeninfo endpoint
- * and checks that the verified email matches ADMIN_EMAILS.
+ * Admin Settings Update Handler
+ * Saves updated booking window times, patient limit, OPD start time, and booking status
+ * to the Settings tab using text-prefixed time strings so Google Sheets never mangles times.
  */
 function handleUpdateSettings(ss, payload) {
-  var verification = verifyGoogleAdminToken(payload.idToken, payload.accessToken, payload.adminEmails);
-  if (!verification.authorized) {
-    return jsonResponse({
-      ok: false,
-      code: 'UNAUTHORIZED_ADMIN',
-      error: verification.error || 'Unauthorized account.'
-    });
-  }
-
   var incoming = payload.settings || {};
   var dailyLimit = Math.max(1, Math.min(500, parseInt(incoming.dailyLimit, 10) || 80));
-  var opdStartTime = /^\d{2}:\d{2}$/.test(String(incoming.opdStartTime || ''))
-    ? String(incoming.opdStartTime)
-    : '09:30';
+  var opdStartTime = formatSheetTimeCell(incoming.opdStartTime, '09:30');
   var patientsPerHour = Math.max(1, Math.min(30, parseInt(incoming.patientsPerHour, 10) || 8));
   var bookingStatus =
     incoming.bookingStatus === 'PAUSED'
@@ -253,88 +279,36 @@ function handleUpdateSettings(ss, payload) {
       : incoming.bookingStatus === 'CLOSED'
         ? 'CLOSED'
         : 'OPEN';
-  var bookingOpenTime = /^\d{2}:\d{2}$/.test(String(incoming.bookingOpenTime || ''))
-    ? String(incoming.bookingOpenTime)
-    : '07:00';
-  var bookingCloseTime = /^\d{2}:\d{2}$/.test(String(incoming.bookingCloseTime || ''))
-    ? String(incoming.bookingCloseTime)
-    : '09:00';
+  var bookingOpenTime = formatSheetTimeCell(incoming.bookingOpenTime, '07:00');
+  var bookingCloseTime = formatSheetTimeCell(incoming.bookingCloseTime, '09:00');
 
   var settingsSheet = ensureSettingsSheet(ss);
   settingsSheet.clearContents();
+  settingsSheet.getRange('A:B').setNumberFormat('@');
   settingsSheet.appendRow(['Key', 'Value']);
-  settingsSheet.appendRow(['Daily_Limit', dailyLimit]);
-  settingsSheet.appendRow(['OPD_Start_Time', opdStartTime]);
-  settingsSheet.appendRow(['Patients_Per_Hour', patientsPerHour]);
+  settingsSheet.appendRow(['Daily_Limit', String(dailyLimit)]);
+  settingsSheet.appendRow(['OPD_Start_Time', "'" + opdStartTime]);
+  settingsSheet.appendRow(['Patients_Per_Hour', String(patientsPerHour)]);
   settingsSheet.appendRow(['Booking_Status', bookingStatus]);
-  settingsSheet.appendRow(['Booking_Open_Time', bookingOpenTime]);
-  settingsSheet.appendRow(['Booking_Close_Time', bookingCloseTime]);
+  settingsSheet.appendRow(['Booking_Open_Time', "'" + bookingOpenTime]);
+  settingsSheet.appendRow(['Booking_Close_Time', "'" + bookingCloseTime]);
 
   var updatedState = buildLiveClinicState(ss);
   return jsonResponse({
     ok: true,
-    verifiedEmail: verification.email,
+    dailySheetName: updatedState.dailySheetName,
     settings: updatedState.settings,
     appointments: updatedState.appointments,
-    totalTodayRows: updatedState.totalTodayRows
+    totalTodayRows: updatedState.totalTodayRows,
+    highestTokenNo: updatedState.highestTokenNo,
+    nextTokenNo: updatedState.nextTokenNo
   });
 }
 
 /**
- * Verifies Google ID Token or OAuth Access Token against https://oauth2.googleapis.com/tokeninfo
- */
-function verifyGoogleAdminToken(idToken, accessToken, extraAllowedEmails) {
-  var tokenToVerify = String(idToken || '').trim();
-  var queryParam = 'id_token=';
-
-  if (!tokenToVerify && accessToken) {
-    tokenToVerify = String(accessToken).trim();
-    queryParam = 'access_token=';
-  }
-
-  if (!tokenToVerify) {
-    return { authorized: false, error: 'Missing Google authentication token.' };
-  }
-
-  try {
-    var url = 'https://oauth2.googleapis.com/tokeninfo?' + queryParam + encodeURIComponent(tokenToVerify);
-    var response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-    if (response.getResponseCode() !== 200) {
-      return { authorized: false, error: 'Invalid or expired Google token.' };
-    }
-
-    var info = JSON.parse(response.getContentText());
-    var email = String(info.email || '').trim().toLowerCase();
-    var emailVerified = String(info.email_verified) === 'true' || info.email_verified === true;
-
-    if (!email || !emailVerified) {
-      return { authorized: false, error: 'Google account email is not verified.' };
-    }
-
-    var allowedMap = {};
-    for (var i = 0; i < ADMIN_EMAILS.length; i++) {
-      allowedMap[String(ADMIN_EMAILS[i]).trim().toLowerCase()] = true;
-    }
-    if (Array.isArray(extraAllowedEmails)) {
-      for (var j = 0; j < extraAllowedEmails.length; j++) {
-        var extra = String(extraAllowedEmails[j] || '').trim().toLowerCase();
-        if (extra) allowedMap[extra] = true;
-      }
-    }
-
-    if (!allowedMap[email]) {
-      return { authorized: false, error: 'Unauthorized account: ' + email };
-    }
-
-    return { authorized: true, email: email };
-  } catch (err) {
-    return { authorized: false, error: 'Failed to verify Google token.' };
-  }
-}
-
-/**
- * Reads both Settings and Appointments tabs, normalizes IST dates, ignores blank rows,
- * and computes smart anti-collision token numbers.
+ * Automatically creates today's dedicated daily sheet tab (named YYYY-MM-DD in Asia/Kolkata)
+ * and scans all rows (including manual walk-in entries typed directly by the secretary)
+ * so website tokens and expected times always stay 100% synced with the Google Sheet.
  */
 function buildLiveClinicState(ss) {
   var now = new Date();
@@ -356,22 +330,33 @@ function buildLiveClinicState(ss) {
   var settings = {
     dailyLimit: Math.max(1, parseInt(rawMap.Daily_Limit, 10) || DEFAULT_SETTINGS.Daily_Limit),
     opdStartTime: formatSheetTimeCell(rawMap.OPD_Start_Time, DEFAULT_SETTINGS.OPD_Start_Time),
-    patientsPerHour: Math.max(1, parseInt(rawMap.Patients_Per_Hour, 10) || DEFAULT_SETTINGS.Patients_Per_Hour),
+    patientsPerHour: Math.max(
+      1,
+      parseInt(rawMap.Patients_Per_Hour, 10) || DEFAULT_SETTINGS.Patients_Per_Hour
+    ),
     bookingStatus:
       String(rawMap.Booking_Status || 'OPEN').toUpperCase() === 'PAUSED'
         ? 'PAUSED'
         : String(rawMap.Booking_Status || 'OPEN').toUpperCase() === 'CLOSED'
           ? 'CLOSED'
           : 'OPEN',
-    bookingOpenTime: formatSheetTimeCell(rawMap.Booking_Open_Time, DEFAULT_SETTINGS.Booking_Open_Time),
-    bookingCloseTime: formatSheetTimeCell(rawMap.Booking_Close_Time, DEFAULT_SETTINGS.Booking_Close_Time)
+    bookingOpenTime: formatSheetTimeCell(
+      rawMap.Booking_Open_Time,
+      DEFAULT_SETTINGS.Booking_Open_Time
+    ),
+    bookingCloseTime: formatSheetTimeCell(
+      rawMap.Booking_Close_Time,
+      DEFAULT_SETTINGS.Booking_Close_Time
+    )
   };
 
-  var appointmentsSheet = ensureAppointmentsSheet(ss);
-  var rows = appointmentsSheet.getDataRange().getValues();
+  // Automatically create today's separate Google Sheet tab (e.g. "2026-12-04") if it doesn't exist
+  var dailySheet = ensureDailyAppointmentsSheet(ss, todayIST);
+  var rows = dailySheet.getDataRange().getValues();
   var todayAppointments = [];
   var highestTokenNo = 0;
   var totalTodayRows = 0;
+  var takenTokens = {};
 
   // Row 0 is header: [Date, Token_No, Patient_Name, Mobile, Problem, Expected_Time, Status, Timestamp, ID]
   for (var i = 1; i < rows.length; i++) {
@@ -387,25 +372,20 @@ function buildLiveClinicState(ss) {
     var rawId = String(row[8] || '').trim();
 
     // Ignore completely blank rows
-    if (!rawDate && !rawToken && !rawName && !rawMobile) {
+    if (!rawDate && !rawToken && !rawName && !rawMobile && !rawProblem) {
       continue;
     }
 
-    // If secretary manually typed a walk-in patient without a date, treat it as today's IST date
-    var normalizedDate = rawDate ? normalizeSheetDateIST(rawDate, todayIST) : todayIST;
-    if (normalizedDate !== todayIST) {
-      continue;
-    }
-
-    // Count every non-empty row belonging to today (even if secretary left Token_No blank)
     totalTodayRows++;
 
     var parsedToken = parseInt(String(rawToken).replace(/\D/g, ''), 10);
-    if (!isNaN(parsedToken) && parsedToken > highestTokenNo) {
-      highestTokenNo = parsedToken;
-    }
-
     var effectiveTokenNo = !isNaN(parsedToken) && parsedToken > 0 ? parsedToken : totalTodayRows;
+
+    while (takenTokens[effectiveTokenNo]) {
+      effectiveTokenNo++;
+    }
+    takenTokens[effectiveTokenNo] = true;
+
     if (effectiveTokenNo > highestTokenNo) {
       highestTokenNo = effectiveTokenNo;
     }
@@ -420,9 +400,9 @@ function buildLiveClinicState(ss) {
       id: rawId || 'sheet-' + todayIST + '-row-' + (i + 1),
       date: todayIST,
       tokenNo: effectiveTokenNo,
-      patientName: (rawName || 'Walk-in Patient').replace(/^'+/, ''),
+      patientName: (rawName || 'Walk-in Patient #' + effectiveTokenNo).replace(/^'+/, ''),
       mobile: normalizeIndianMobile(rawMobile),
-      problem: (rawProblem || 'Walk-in / Manual Entry').replace(/^'+/, ''),
+      problem: (rawProblem || 'Walk-in / Manual Sheet Entry').replace(/^'+/, ''),
       expectedTime: computedExpected || rawExpected,
       status: normalizeStatus(rawStatus),
       createdAt: rawCreatedAt || todayIST
@@ -433,6 +413,7 @@ function buildLiveClinicState(ss) {
 
   return {
     todayIST: todayIST,
+    dailySheetName: todayIST,
     nowTimeIST: nowTimeIST,
     settings: settings,
     appointments: todayAppointments,
@@ -446,21 +427,26 @@ function ensureSettingsSheet(ss) {
   var sheet = ss.getSheetByName('Settings');
   if (!sheet) {
     sheet = ss.insertSheet('Settings');
+    sheet.getRange('A:B').setNumberFormat('@');
     sheet.appendRow(['Key', 'Value']);
-    sheet.appendRow(['Daily_Limit', DEFAULT_SETTINGS.Daily_Limit]);
-    sheet.appendRow(['OPD_Start_Time', DEFAULT_SETTINGS.OPD_Start_Time]);
-    sheet.appendRow(['Patients_Per_Hour', DEFAULT_SETTINGS.Patients_Per_Hour]);
+    sheet.appendRow(['Daily_Limit', String(DEFAULT_SETTINGS.Daily_Limit)]);
+    sheet.appendRow(['OPD_Start_Time', "'" + DEFAULT_SETTINGS.OPD_Start_Time]);
+    sheet.appendRow(['Patients_Per_Hour', String(DEFAULT_SETTINGS.Patients_Per_Hour)]);
     sheet.appendRow(['Booking_Status', DEFAULT_SETTINGS.Booking_Status]);
-    sheet.appendRow(['Booking_Open_Time', DEFAULT_SETTINGS.Booking_Open_Time]);
-    sheet.appendRow(['Booking_Close_Time', DEFAULT_SETTINGS.Booking_Close_Time]);
+    sheet.appendRow(['Booking_Open_Time', "'" + DEFAULT_SETTINGS.Booking_Open_Time]);
+    sheet.appendRow(['Booking_Close_Time', "'" + DEFAULT_SETTINGS.Booking_Close_Time]);
   }
   return sheet;
 }
 
-function ensureAppointmentsSheet(ss) {
-  var sheet = ss.getSheetByName('Appointments');
+/**
+ * Automatically creates a separate sheet tab for each day's IST date (e.g. "2026-12-04").
+ */
+function ensureDailyAppointmentsSheet(ss, dateIST) {
+  var sheetName = String(dateIST || Utilities.formatDate(new Date(), IST_TIMEZONE, 'yyyy-MM-dd'));
+  var sheet = ss.getSheetByName(sheetName);
   if (!sheet) {
-    sheet = ss.insertSheet('Appointments');
+    sheet = ss.insertSheet(sheetName, 0);
     sheet.appendRow([
       'Date',
       'Token_No',
@@ -472,42 +458,21 @@ function ensureAppointmentsSheet(ss) {
       'Timestamp',
       'ID'
     ]);
+    sheet.getRange('A1:I1').setFontWeight('bold');
+    sheet.setFrozenRows(1);
   }
   return sheet;
 }
 
-function normalizeSheetDateIST(cellValue, fallbackDateIST) {
-  if (!cellValue) return fallbackDateIST;
-  if (Object.prototype.toString.call(cellValue) === '[object Date]' && !isNaN(cellValue.getTime())) {
-    return Utilities.formatDate(cellValue, IST_TIMEZONE, 'yyyy-MM-dd');
-  }
-  var str = String(cellValue).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    return str;
-  }
-  // Support DD/MM/YYYY or DD-MM-YYYY manual secretary entries
-  var dmy = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(str);
-  if (dmy) {
-    var dd = ('0' + dmy[1]).slice(-2);
-    var mm = ('0' + dmy[2]).slice(-2);
-    return dmy[3] + '-' + mm + '-' + dd;
-  }
-  var parsed = new Date(str);
-  if (!isNaN(parsed.getTime())) {
-    return Utilities.formatDate(parsed, IST_TIMEZONE, 'yyyy-MM-dd');
-  }
-  return fallbackDateIST;
-}
-
 function formatSheetTimeCell(cellValue, fallbackHHMM) {
-  if (!cellValue) return fallbackHHMM;
+  if (cellValue === null || cellValue === undefined || cellValue === '') return fallbackHHMM;
   if (Object.prototype.toString.call(cellValue) === '[object Date]' && !isNaN(cellValue.getTime())) {
     return Utilities.formatDate(cellValue, IST_TIMEZONE, 'HH:mm');
   }
-  var str = String(cellValue).trim();
-  var match = /^([01]?\d|2[0-3]):([0-5]\d)/.exec(str);
+  var str = String(cellValue).replace(/^'+/, '').trim();
+  var match = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(str);
   if (match) {
-    return ('0' + match[1]).slice(-2) + ':' + match[2];
+    return ('0' + parseInt(match[1], 10)).slice(-2) + ':' + match[2];
   }
   return fallbackHHMM;
 }
@@ -547,7 +512,8 @@ function normalizeStatus(raw) {
 }
 
 function parseHHMMToMinutes(time24, fallback) {
-  var match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(time24 || '').trim());
+  var clean = formatSheetTimeCell(time24, '');
+  var match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(clean);
   if (!match) return fallback;
   return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
 }

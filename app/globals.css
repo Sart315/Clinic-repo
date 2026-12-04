@@ -274,3 +274,17 @@
     display: none !important;
   }
 }
+
+/* Permanently hide the Next.js Dev Tools bottom-left "N" indicator badge */
+nextjs-portal,
+#__next-build-watcher,
+[data-nextjs-toast],
+[data-nextjs-dev-tools-button],
+[data-next-badge-root],
+[data-next-mark] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+

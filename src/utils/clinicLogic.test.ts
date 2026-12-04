@@ -11,6 +11,7 @@ import {
   getSmartNextTokenNumber,
   hasDuplicateBookingForDate,
   normalizeIndianMobile,
+  normalizeTime24,
   sanitizeInput,
   validateBookingInput,
   validateIndianMobile,
@@ -24,6 +25,14 @@ test('calculateExpectedTime follows OPD Start + ((Token - 1) * (60 / PatientsPer
   assert.equal(calculateExpectedTime('09:30', 9, 8), '10:30 AM IST');
   assert.equal(calculateExpectedTime('09:30', 41, 8), '02:30 PM IST');
   assert.equal(calculateExpectedTime('10:00', 7, 6), '11:00 AM IST');
+});
+
+test('normalizeTime24 handles HH:mm:ss, single-digit hours, 12h AM/PM, and Google Sheets ISO dates', () => {
+  assert.equal(normalizeTime24('07:00', '09:00'), '07:00');
+  assert.equal(normalizeTime24('7:05', '09:00'), '07:05');
+  assert.equal(normalizeTime24('14:30:00', '09:00'), '14:30');
+  assert.equal(normalizeTime24('02:30 PM', '09:00'), '14:30');
+  assert.equal(normalizeTime24('1899-12-30T03:30:00.000Z', '07:00'), '09:00');
 });
 
 test('validateIndianMobile strictly validates 10-digit Indian mobile numbers', () => {
@@ -68,7 +77,10 @@ test('validateBookingInput rejects invalid payloads and sanitizes valid payloads
   assert.equal(valid.sanitized?.mobile, '9876543210');
 });
 
-test('getSmartNextTokenNumber prevents collisions with manual secretary walk-in entries', () => {
+test('getSmartNextTokenNumber starts from Token #1 on empty sheet and prevents manual entry collisions', () => {
+  // Fresh daily sheet with 0 rows starts at Token #1
+  assert.equal(getSmartNextTokenNumber([], 0), 1);
+
   // Website booked #1, secretary manually typed walk-in as Token #2
   const rowsWithManualToken2 = [{ tokenNo: 1 }, { tokenNo: 2 }];
   assert.equal(getSmartNextTokenNumber(rowsWithManualToken2, 2), 3);
@@ -88,7 +100,7 @@ test('getSmartNextTokenNumber prevents collisions with manual secretary walk-in 
   assert.equal(getNextUniqueTokenNumber(queueWithGap), 7);
 });
 
-test('evaluateBookingWindowIST enforces strict 07:00 AM to 09:00 AM IST booking window', () => {
+test('evaluateBookingWindowIST handles daytime windows, cross-midnight windows, and HH:mm:ss values', () => {
   const baseSettings: ClinicSettings = {
     dailyLimit: 80,
     opdStartTime: '09:30',
@@ -100,7 +112,7 @@ test('evaluateBookingWindowIST enforces strict 07:00 AM to 09:00 AM IST booking 
 
   // 1. Before 07:00 AM IST -> 05:45:37 AM IST (00:15:37 UTC)
   const before7AM = new Date('2026-11-30T00:15:37.000Z');
-  const evalBefore = evaluateBookingWindowIST(baseSettings, 10, before7AM);
+  const evalBefore = evaluateBookingWindowIST(baseSettings, 0, before7AM);
   assert.equal(evalBefore.windowPhase, 'BEFORE_OPEN');
   assert.equal(evalBefore.canBook, false);
   assert.equal(evalBefore.detailedState, 'before_window');
@@ -109,7 +121,7 @@ test('evaluateBookingWindowIST enforces strict 07:00 AM to 09:00 AM IST booking 
 
   // 2. Inside 07:00 AM - 09:00 AM IST -> 07:30:00 AM IST (02:00:00 UTC)
   const insideWindow = new Date('2026-11-30T02:00:00.000Z');
-  const evalInside = evaluateBookingWindowIST(baseSettings, 10, insideWindow);
+  const evalInside = evaluateBookingWindowIST(baseSettings, 0, insideWindow);
   assert.equal(evalInside.windowPhase, 'OPEN_WINDOW');
   assert.equal(evalInside.canBook, true);
   assert.equal(evalInside.detailedState, 'open');
@@ -118,23 +130,38 @@ test('evaluateBookingWindowIST enforces strict 07:00 AM to 09:00 AM IST booking 
 
   // 3. After 09:00 AM IST -> 10:00:00 AM IST (04:30:00 UTC)
   const after9AM = new Date('2026-11-30T04:30:00.000Z');
-  const evalAfter = evaluateBookingWindowIST(baseSettings, 10, after9AM);
+  const evalAfter = evaluateBookingWindowIST(baseSettings, 0, after9AM);
   assert.equal(evalAfter.windowPhase, 'AFTER_CLOSE');
   assert.equal(evalAfter.canBook, false);
   assert.equal(evalAfter.detailedState, 'after_window');
   assert.equal(evalAfter.effectiveBookingState, 'countdown');
   assert.equal(evalAfter.countdownToOpen.formattedEn, '21h 00m 00s');
 
-  // 4. Inside window but Daily Limit reached
+  // 4. Admin changes booking time at 10:00 PM IST (16:30 UTC) to 21:00:00 - 09:00:00 (cross-midnight + seconds)
+  const nightTimeIST = new Date('2026-11-30T16:30:00.000Z'); // 22:00 IST
+  const evalCrossMidnight = evaluateBookingWindowIST(
+    {
+      ...baseSettings,
+      bookingOpenTime: '21:00:00',
+      bookingCloseTime: '09:00:00',
+    },
+    0,
+    nightTimeIST
+  );
+  assert.equal(evalCrossMidnight.windowPhase, 'OPEN_WINDOW');
+  assert.equal(evalCrossMidnight.canBook, true);
+  assert.equal(evalCrossMidnight.detailedState, 'open');
+
+  // 5. Inside window but Daily Limit reached
   const evalFull = evaluateBookingWindowIST(baseSettings, 80, insideWindow);
   assert.equal(evalFull.canBook, false);
   assert.equal(evalFull.detailedState, 'full');
   assert.equal(evalFull.effectiveBookingState, 'full');
 
-  // 5. Inside window but Admin stopped booking
+  // 6. Inside window but Admin stopped booking
   const evalPaused = evaluateBookingWindowIST(
     { ...baseSettings, bookingStatus: 'PAUSED' },
-    10,
+    0,
     insideWindow
   );
   assert.equal(evalPaused.canBook, false);
@@ -143,6 +170,7 @@ test('evaluateBookingWindowIST enforces strict 07:00 AM to 09:00 AM IST booking 
 });
 
 test('getCurrentServingToken identifies active In Consultation or next Waiting token', () => {
+  assert.equal(getCurrentServingToken([]), 1);
   assert.equal(
     getCurrentServingToken([
       { tokenNo: 1, status: 'Completed' },

@@ -194,11 +194,12 @@ export function hasDuplicateBookingForDate(
 
 /**
  * Smart Next-Token Logic (Anti-Collision with Manual Secretary Sheet Entries):
- * Scans all of today's rows in the Appointments tab, finds BOTH:
+ * Starts at Token #1 on a fresh day (when today's Google Sheet tab has 0 rows).
+ * Whenever rows exist in today's Google Sheet tab (whether booked online or manually typed
+ * by the secretary directly in the sheet), scans all of today's rows, finds BOTH:
  * - highestTokenNo (highest numeric token number among today's rows)
- * - totalTodayRows (total count of today's filled rows, including walk-ins without a token number)
- * Assigns Math.max(highestTokenNo, totalTodayRows) + 1 so website bookings NEVER collide
- * with manual secretary entries.
+ * - totalTodayRows (total count of today's filled rows)
+ * and assigns Math.max(highestTokenNo, totalTodayRows) + 1.
  */
 export function getSmartNextTokenNumber(
   todayAppointments: Pick<AppointmentRecord, 'tokenNo'>[],
@@ -252,9 +253,46 @@ export function getCurrentServingToken(
   return appointments[0].tokenNo;
 }
 
+/**
+ * Normalizes any time value from browser <input type="time"> or Google Sheets cells
+ * (including "9:00", "09:00:00", "09:00 AM", or Google Sheets 1899-12-30 ISO Date strings)
+ * into canonical 24-hour "HH:mm".
+ */
+export function normalizeTime24(raw: unknown, fallback = '07:00'): string {
+  if (raw === null || raw === undefined) return fallback;
+  const str = String(raw).replace(/^'+/, '').trim();
+  if (!str) return fallback;
+
+  // 1. Standard 24h HH:mm or H:mm or HH:mm:ss
+  const match24 = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(str);
+  if (match24) {
+    return `${String(parseInt(match24[1], 10)).padStart(2, '0')}:${match24[2]}`;
+  }
+
+  // 2. 12-hour format with AM/PM (e.g. "09:30 AM", "2:15 PM IST")
+  const match12 = /^(\d{1,2}):([0-5]\d)(?::[0-5]\d)?\s*(AM|PM)(?:\s*IST)?$/i.exec(str);
+  if (match12) {
+    let h = parseInt(match12[1], 10) % 12;
+    if (match12[3].toUpperCase() === 'PM') h += 12;
+    return `${String(h).padStart(2, '0')}:${match12[2]}`;
+  }
+
+  // 3. Google Sheets ISO Date string for time cells (e.g. "1899-12-30T03:30:00.000Z")
+  if (str.includes('T') || str.includes('1899')) {
+    const parsedDate = new Date(str);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      const ist = getISTDateComponents(parsedDate);
+      return `${String(ist.hours).padStart(2, '0')}:${String(ist.minutes).padStart(2, '0')}`;
+    }
+  }
+
+  return fallback;
+}
+
 export function parseTimeToMinutes(time24: string, fallbackMinutes = 9 * 60 + 30): number {
-  if (typeof time24 !== 'string') return fallbackMinutes;
-  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(time24.trim());
+  const normalized = normalizeTime24(time24, '');
+  if (!normalized) return fallbackMinutes;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(normalized);
   if (!match) return fallbackMinutes;
   return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
 }
@@ -380,24 +418,19 @@ export function getCountdownToBookingOpen(
 }
 
 /**
- * Evaluates the strict daily IST Booking Window (default 07:00 AM to 09:00 AM IST).
- * - Before 07:00 AM IST: Locked + countdown to 07:00 AM today.
- * - Between 07:00 AM and 09:00 AM IST: Open (unless paused or dailyLimit reached) + countdown to 09:00 AM close.
- * - After 09:00 AM IST: Locked + countdown to tomorrow 07:00 AM IST.
+ * Evaluates the daily IST Booking Window (default 07:00 AM to 09:00 AM IST, configurable in Edit panel).
+ * Supports:
+ * - Standard daytime windows (e.g., 07:00 to 09:00, or 08:00 to 23:00)
+ * - Cross-midnight windows (e.g., 21:00 to 09:00) so changing the open time at night never locks unexpectedly!
+ * - Full 24-hour window when openTime === closeTime
  */
 export function evaluateBookingWindowIST(
   settings: ClinicSettings,
   bookedCount: number,
   now: Date = new Date()
 ): BookingWindowEvaluation {
-  const openTime =
-    typeof settings.bookingOpenTime === 'string' && /^\d{2}:\d{2}$/.test(settings.bookingOpenTime)
-      ? settings.bookingOpenTime
-      : '07:00';
-  const closeTime =
-    typeof settings.bookingCloseTime === 'string' && /^\d{2}:\d{2}$/.test(settings.bookingCloseTime)
-      ? settings.bookingCloseTime
-      : '09:00';
+  const openTime = normalizeTime24(settings.bookingOpenTime, '07:00');
+  const closeTime = normalizeTime24(settings.bookingCloseTime, '09:00');
 
   const openMinutes = parseTimeToMinutes(openTime, 7 * 60);
   const closeMinutes = parseTimeToMinutes(closeTime, 9 * 60);
@@ -412,18 +445,41 @@ export function evaluateBookingWindowIST(
   let secUntilOpen = 0;
   let secUntilClose = 0;
 
-  if (currentSec < openSec) {
-    windowPhase = 'BEFORE_OPEN';
-    secUntilOpen = openSec - currentSec;
-    secUntilClose = Math.max(0, closeSec - currentSec);
-  } else if (currentSec >= openSec && currentSec < closeSec) {
+  if (openSec === closeSec) {
+    // 24-hour open window
     windowPhase = 'OPEN_WINDOW';
     secUntilOpen = 0;
-    secUntilClose = closeSec - currentSec;
+    secUntilClose = 86400;
+  } else if (openSec < closeSec) {
+    // Same-day window (e.g. 07:00 to 09:00 or 08:00 to 23:00)
+    if (currentSec < openSec) {
+      windowPhase = 'BEFORE_OPEN';
+      secUntilOpen = openSec - currentSec;
+      secUntilClose = Math.max(0, closeSec - currentSec);
+    } else if (currentSec >= openSec && currentSec < closeSec) {
+      windowPhase = 'OPEN_WINDOW';
+      secUntilOpen = 0;
+      secUntilClose = closeSec - currentSec;
+    } else {
+      windowPhase = 'AFTER_CLOSE';
+      secUntilOpen = 86400 - currentSec + openSec;
+      secUntilClose = 0;
+    }
   } else {
-    windowPhase = 'AFTER_CLOSE';
-    secUntilOpen = 86400 - currentSec + openSec;
-    secUntilClose = 0;
+    // Cross-midnight window (e.g. 20:00 to 09:00)
+    if (currentSec >= openSec) {
+      windowPhase = 'OPEN_WINDOW';
+      secUntilOpen = 0;
+      secUntilClose = 86400 - currentSec + closeSec;
+    } else if (currentSec < closeSec) {
+      windowPhase = 'OPEN_WINDOW';
+      secUntilOpen = 0;
+      secUntilClose = closeSec - currentSec;
+    } else {
+      windowPhase = 'BEFORE_OPEN';
+      secUntilOpen = openSec - currentSec;
+      secUntilClose = 0;
+    }
   }
 
   const isFull = bookedCount >= settings.dailyLimit;

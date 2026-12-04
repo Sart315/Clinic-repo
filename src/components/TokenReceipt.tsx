@@ -1,12 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Image from 'next/image';
 import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Loader2,
   Printer,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
@@ -18,19 +22,63 @@ export function TokenReceipt() {
   const {
     latestReceipt,
     setLatestReceipt,
+    appointments,
     nextTokenNumber,
     nextExpectedTime,
-    currentServingToken,
+    totalTodayRows,
+    dailySheetName,
+    googleSheetConnected,
+    spreadsheetUrl,
+    connectGoogleSheet,
+    refreshLiveSheetState,
     effectiveBookingState,
     settings,
     language,
     preselectedProblem,
   } = useClinic();
 
+  const [isRechecking, setIsRechecking] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
   const isHi = language === 'hi';
   const isConfirmed = Boolean(latestReceipt);
   const displayTokenNo = latestReceipt ? latestReceipt.tokenNo : nextTokenNumber;
   const displayExpectedTime = latestReceipt ? latestReceipt.expectedTime : nextExpectedTime;
+
+  const handleManualRecheck = async () => {
+    if (isRechecking) return;
+    setIsRechecking(true);
+    setSyncNotice(null);
+    try {
+      await refreshLiveSheetState();
+      setSyncNotice(
+        isHi
+          ? `शीट (${dailySheetName}) री-चेक हो गई: अगला उपलब्ध टोकन #${nextTokenNumber}`
+          : `Sheet (${dailySheetName}) rechecked: Next available is Token #${nextTokenNumber}`
+      );
+    } finally {
+      setIsRechecking(false);
+    }
+  };
+
+  const handleConnectSheet = async () => {
+    if (isConnecting) return;
+    setIsConnecting(true);
+    setSyncNotice(null);
+    try {
+      const res = await connectGoogleSheet();
+      setSyncNotice(
+        res.ok
+          ? isHi
+            ? `गूगल शीट (${dailySheetName}) ऑटो-क्रिएट और कनेक्ट हो गई!`
+            : `Live Google Sheet (${dailySheetName}) auto-created and synced!`
+          : res.error || 'Could not connect Google Sheet.'
+      );
+    } finally {
+      setIsConnecting(false);
+    }
+  };
 
   const matchedProblem = clinicConfig.problems.find(
     (p) => p.value === (latestReceipt?.problem || preselectedProblem)
@@ -51,7 +99,7 @@ export function TokenReceipt() {
       '=============================================',
       `Token Number       : #${displayTokenNo}`,
       `Expected Slot (IST): ${displayExpectedTime}`,
-      `Date               : ${latestReceipt?.date || 'Today'}`,
+      `Date / Sheet Tab   : ${latestReceipt?.date || dailySheetName}`,
       `Patient Name       : ${latestReceipt?.patientName || 'Preview Slot'}`,
       `Mobile Number      : ${latestReceipt ? `+91 ${latestReceipt.mobile}` : 'Not Submitted Yet'}`,
       `Selected Service   : ${latestReceipt?.problem || matchedProblem?.titleEn || 'General Consultation'}`,
@@ -127,11 +175,69 @@ export function TokenReceipt() {
             </span>
           </div>
 
-          <p className="mt-2.5 text-xs font-semibold text-[#475569]">
-            {isHi
-              ? `अभी क्लिनिक में चल रहा टोकन: #${currentServingToken}`
-              : `Currently Serving at Clinic: Token #${currentServingToken}`}
-          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-[#475569]">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#1E40AF]">
+              <FileSpreadsheet className="h-3.5 w-3.5 text-[#2E5BFF]" aria-hidden="true" />
+              <span>
+                {isHi
+                  ? `आज की शीट (${dailySheetName}): ${totalTodayRows} बुक`
+                  : `Daily Sheet (${dailySheetName}): ${totalTodayRows} Booked`}
+              </span>
+            </span>
+
+            <button
+              type="button"
+              onClick={handleManualRecheck}
+              disabled={isRechecking}
+              data-testid="recheck-sheet-btn"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F172A] transition-colors hover:border-[#2E5BFF] hover:text-[#1D4ED8] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isRechecking ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isHi ? 'शीट री-चेक करें' : 'Recheck Google Sheet'}</span>
+            </button>
+
+            {googleSheetConnected && spreadsheetUrl ? (
+              <a
+                href={spreadsheetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="receipt-open-google-sheet-link"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#166534]"
+              >
+                <span>{isHi ? 'गूगल शीट खोलें' : 'Open Google Sheet'}</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConnectSheet}
+                disabled={isConnecting}
+                data-testid="receipt-connect-google-sheet-btn"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#1D4ED8] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#1E40AF] disabled:opacity-60"
+              >
+                {isConnecting ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>
+                  {isHi ? 'गूगल शीट ऑटो-क्रिएट करें' : 'Auto-Create Google Sheet'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {syncNotice && (
+            <p
+              data-testid="sheet-sync-notice"
+              className="mt-2 rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E3A8A]"
+            >
+              {syncNotice}
+            </p>
+          )}
 
           {/* Patient & Visual Problem Confirmation */}
           {latestReceipt && (
@@ -168,8 +274,62 @@ export function TokenReceipt() {
           )}
         </div>
 
+        {/* Today's Live Google Sheet Queue List (Shows all website + manual sheet entries) */}
+        <div
+          data-testid="live-sheet-queue-card"
+          className="mt-5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+              <FileSpreadsheet className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
+              <span>
+                {isHi
+                  ? `आज की लाइव शीट बुकिंग (${dailySheetName})`
+                  : `Today's Live Sheet Bookings (${dailySheetName})`}
+              </span>
+            </div>
+            <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#1D4ED8]">
+              {isHi ? `अगला: #${nextTokenNumber}` : `Next: #${nextTokenNumber}`}
+            </span>
+          </div>
+
+          {appointments.length === 0 ? (
+            <p className="mt-2 text-xs text-[#64748B]">
+              {isHi
+                ? 'आज की शीट में अभी कोई बुकिंग नहीं है। पहली बुकिंग टोकन #1 से शुरू होगी।'
+                : 'No bookings in today’s sheet yet. First booking starts at Token #1.'}
+            </p>
+          ) : (
+            <ul className="mt-2.5 max-h-36 space-y-1.5 overflow-y-auto pr-1">
+              {appointments.map((apt) => (
+                <li
+                  key={apt.id || `sheet-row-${apt.tokenNo}`}
+                  data-testid={`live-sheet-row-${apt.tokenNo}`}
+                  className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex h-6 min-w-[32px] items-center justify-center rounded-lg bg-[#EFF6FF] px-1.5 font-mono text-xs font-extrabold text-[#1D4ED8]">
+                      #{apt.tokenNo}
+                    </span>
+                    <div>
+                      <p className="font-bold text-[#0F172A]">{apt.patientName}</p>
+                      <p className="text-[10px] text-[#64748B]">{apt.problem}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-mono text-xs font-bold text-[#0F172A]">
+                      {apt.expectedTime}
+                    </p>
+                    <p className="text-[10px] font-semibold text-[#15803D]">{apt.status}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         {/* Simple Visual Next Steps */}
-        <div className="mt-6 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-5">
+        <div className="mt-5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-5">
           <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
             <ShieldCheck className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
             <span>{isHi ? 'क्लिनिक आने के आसान निर्देश' : 'Simple Visit Checklist'}</span>

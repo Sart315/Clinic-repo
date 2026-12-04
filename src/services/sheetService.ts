@@ -1,5 +1,4 @@
 import { clinicConfig } from '@/src/config/clinicConfig';
-import { getInMemoryAdminTokens } from '@/src/services/googleAdminAuth';
 import {
   AppointmentRecord,
   ClinicSettings,
@@ -8,15 +7,18 @@ import {
   getISTDateComponents,
   getSmartNextTokenNumber,
   hasDuplicateBookingForDate,
-  sanitizeInput,
+  normalizeTime24,
   validateBookingInput,
 } from '@/src/utils/clinicLogic';
 
-const STORAGE_KEY_SETTINGS = 'clinic_prototype_settings_v3';
-const STORAGE_KEY_APPOINTMENTS = 'clinic_prototype_appointments_v3';
+const STORAGE_KEY_SETTINGS = 'clinic_live_settings_v4';
+const STORAGE_KEY_APPOINTMENTS = 'clinic_live_appointments_v4';
 
 export interface SheetSyncState {
   mode: 'sheets' | 'prototype';
+  googleSheetConnected: boolean;
+  spreadsheetUrl: string | null;
+  dailySheetName: string;
   settings: ClinicSettings;
   appointments: AppointmentRecord[];
   totalTodayRows: number;
@@ -25,39 +27,15 @@ export interface SheetSyncState {
 export function getDefaultSettings(): ClinicSettings {
   return {
     dailyLimit: clinicConfig.opd.dailyLimit,
-    opdStartTime: clinicConfig.opd.opdStartTime,
+    opdStartTime: normalizeTime24(clinicConfig.opd.opdStartTime, '09:30'),
     patientsPerHour: clinicConfig.opd.patientsPerHour,
     bookingStatus: 'OPEN',
-    bookingOpenTime: clinicConfig.opd.bookingOpenTimeIST || '07:00',
+    bookingOpenTime: normalizeTime24(clinicConfig.opd.bookingOpenTimeIST, '07:00'),
     bookingCloseTime: '09:00',
   };
 }
 
-function getSeedAppointments(settings: ClinicSettings): AppointmentRecord[] {
-  const { dateString } = getISTDateComponents();
-  return clinicConfig.initialPrototypeQueue.map((item) => ({
-    id: `seed-${dateString}-${item.tokenNo}`,
-    date: dateString,
-    tokenNo: item.tokenNo,
-    patientName: sanitizeInput(item.patientName, 80).replace(/^'+/, ''),
-    mobile: item.mobile,
-    problem: sanitizeInput(item.problem, 140).replace(/^'+/, ''),
-    expectedTime: calculateExpectedTime(
-      settings.opdStartTime,
-      item.tokenNo,
-      settings.patientsPerHour
-    ),
-    status:
-      item.tokenNo === 3
-        ? 'In Consultation'
-        : item.status === 'Done'
-          ? 'Completed'
-          : item.status,
-    createdAt: new Date().toISOString(),
-  }));
-}
-
-function normalizeSettings(parsed: Partial<ClinicSettings> | undefined): ClinicSettings {
+export function normalizeSettings(parsed: Partial<ClinicSettings> | undefined): ClinicSettings {
   const defaults = getDefaultSettings();
   if (!parsed) return defaults;
   const status =
@@ -72,25 +50,16 @@ function normalizeSettings(parsed: Partial<ClinicSettings> | undefined): ClinicS
       typeof parsed.dailyLimit === 'number' && parsed.dailyLimit >= 1 && parsed.dailyLimit <= 500
         ? Math.floor(parsed.dailyLimit)
         : defaults.dailyLimit,
-    opdStartTime:
-      typeof parsed.opdStartTime === 'string' && /^\d{2}:\d{2}$/.test(parsed.opdStartTime)
-        ? parsed.opdStartTime
-        : defaults.opdStartTime,
+    opdStartTime: normalizeTime24(parsed.opdStartTime, defaults.opdStartTime),
     patientsPerHour:
       typeof parsed.patientsPerHour === 'number' &&
       parsed.patientsPerHour >= 1 &&
       parsed.patientsPerHour <= 30
-        ? parsed.patientsPerHour
+        ? Math.floor(parsed.patientsPerHour)
         : defaults.patientsPerHour,
     bookingStatus: status,
-    bookingOpenTime:
-      typeof parsed.bookingOpenTime === 'string' && /^\d{2}:\d{2}$/.test(parsed.bookingOpenTime)
-        ? parsed.bookingOpenTime
-        : defaults.bookingOpenTime,
-    bookingCloseTime:
-      typeof parsed.bookingCloseTime === 'string' && /^\d{2}:\d{2}$/.test(parsed.bookingCloseTime)
-        ? parsed.bookingCloseTime
-        : defaults.bookingCloseTime,
+    bookingOpenTime: normalizeTime24(parsed.bookingOpenTime, defaults.bookingOpenTime || '07:00'),
+    bookingCloseTime: normalizeTime24(parsed.bookingCloseTime, defaults.bookingCloseTime || '09:00'),
   };
 }
 
@@ -117,32 +86,24 @@ function writeLocalSettings(settings: ClinicSettings): void {
 
 function readLocalAppointments(settings: ClinicSettings): AppointmentRecord[] {
   const { dateString } = getISTDateComponents();
-  if (typeof window === 'undefined') return getSeedAppointments(settings);
+  if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY_APPOINTMENTS);
-    if (!raw) {
-      const seeded = getSeedAppointments(settings);
-      writeLocalAppointments(seeded);
-      return seeded;
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as AppointmentRecord[];
-    if (!Array.isArray(parsed)) return getSeedAppointments(settings);
-    const todayOnly = parsed.filter((item) => item && item.date === dateString);
-    if (todayOnly.length === 0 && parsed.length > 0) {
-      const seeded = getSeedAppointments(settings);
-      writeLocalAppointments(seeded);
-      return seeded;
-    }
-    return todayOnly.map((apt) => ({
-      ...apt,
-      expectedTime: calculateExpectedTime(
-        settings.opdStartTime,
-        apt.tokenNo,
-        settings.patientsPerHour
-      ),
-    }));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && item.date === dateString)
+      .map((apt) => ({
+        ...apt,
+        expectedTime: calculateExpectedTime(
+          settings.opdStartTime,
+          apt.tokenNo,
+          settings.patientsPerHour
+        ),
+      }));
   } catch {
-    return getSeedAppointments(settings);
+    return [];
   }
 }
 
@@ -155,12 +116,6 @@ function writeLocalAppointments(appointments: AppointmentRecord[]): void {
   }
 }
 
-/**
- * Real-Time Google Sheets Apps Script Service Layer (`src/services/sheetService.ts`)
- * - Fetches live state for today's IST date (`Asia/Kolkata`) on load, every 30s, and before every booking.
- * - Uses Smart Next-Token Logic (`Math.max(highestTokenNo, totalTodayRows) + 1`) to prevent collisions
- *   with manual secretary entries inside the Google Sheet.
- */
 export const sheetService = {
   async loadState(): Promise<SheetSyncState> {
     const { dateString } = getISTDateComponents();
@@ -173,13 +128,18 @@ export const sheetService = {
         const payload = (await res.json()) as {
           mode: 'sheets' | 'prototype';
           connected?: boolean;
+          googleSheetConnected?: boolean;
+          spreadsheetUrl?: string | null;
+          dailySheetName?: string;
           data?: {
+            dailySheetName?: string;
+            spreadsheetUrl?: string | null;
             settings?: Partial<ClinicSettings>;
             appointments?: AppointmentRecord[];
             totalTodayRows?: number;
           };
         };
-        if (payload.mode === 'sheets' && payload.connected && payload.data) {
+        if (payload.connected && payload.data) {
           const settings = normalizeSettings(payload.data.settings);
           const rawAppointments = Array.isArray(payload.data.appointments)
             ? payload.data.appointments
@@ -204,7 +164,11 @@ export const sheetService = {
           writeLocalSettings(settings);
           writeLocalAppointments(todayAppointments);
           return {
-            mode: 'sheets',
+            mode: payload.mode || 'sheets',
+            googleSheetConnected: Boolean(payload.googleSheetConnected),
+            spreadsheetUrl:
+              payload.spreadsheetUrl || payload.data.spreadsheetUrl || null,
+            dailySheetName: payload.data.dailySheetName || payload.dailySheetName || dateString,
             settings,
             appointments: todayAppointments,
             totalTodayRows,
@@ -212,13 +176,16 @@ export const sheetService = {
         }
       }
     } catch {
-      // Fall back silently to local Prototype Mode
+      // Fall back silently to local state
     }
 
     const settings = readLocalSettings();
     const appointments = readLocalAppointments(settings);
     return {
       mode: 'prototype',
+      googleSheetConnected: false,
+      spreadsheetUrl: null,
+      dailySheetName: dateString,
       settings,
       appointments,
       totalTodayRows: appointments.length,
@@ -237,6 +204,9 @@ export const sheetService = {
     appointments: AppointmentRecord[];
     settings: ClinicSettings;
     totalTodayRows: number;
+    dailySheetName: string;
+    googleSheetConnected: boolean;
+    spreadsheetUrl: string | null;
     mode: 'sheets' | 'prototype';
   }> {
     const validation = validateBookingInput({
@@ -256,7 +226,7 @@ export const sheetService = {
     const liveAppointments = liveState.appointments;
     const liveTotalRows = Math.max(liveAppointments.length, liveState.totalTodayRows);
 
-    // 2. Evaluate strict 7:00 AM - 9:00 AM IST booking window & daily limit against live state
+    // 2. Evaluate IST booking window & daily limit against live state
     const windowEval = evaluateBookingWindowIST(liveSettings, liveTotalRows, new Date());
 
     if (liveSettings.bookingStatus !== 'OPEN') {
@@ -273,12 +243,14 @@ export const sheetService = {
 
     if (windowEval.windowPhase === 'AFTER_CLOSE') {
       throw new Error(
-        `Today's booking window (${windowEval.openTime12h} – ${windowEval.closeTime12h}) is closed. Next booking opens tomorrow at ${windowEval.openTime12h}.`
+        `Today's booking window (${windowEval.openTime12h} – ${windowEval.closeTime12h}) is closed. Next booking opens at ${windowEval.openTime12h}.`
       );
     }
 
     if (liveTotalRows >= liveSettings.dailyLimit) {
-      throw new Error('Daily appointment limit reached. Please book tomorrow at 7:00 AM IST.');
+      throw new Error(
+        `Daily appointment limit (${liveSettings.dailyLimit}) reached for today.`
+      );
     }
 
     const { dateString } = getISTDateComponents();
@@ -290,7 +262,7 @@ export const sheetService = {
       );
     }
 
-    // 4. Smart Next-Token Logic: Math.max(highestTokenNo, totalTodayRows) + 1
+    // 4. Smart Next-Token Logic: Starts at #1 on empty sheet, or next after any manual sheet entry
     const nextTokenNo = getSmartNextTokenNumber(liveAppointments, liveTotalRows);
     const expectedTime = calculateExpectedTime(
       liveSettings.opdStartTime,
@@ -311,10 +283,6 @@ export const sheetService = {
       createdAt: timestamp,
     };
 
-    let mode: 'sheets' | 'prototype' = liveState.mode;
-    let finalAppointments = [...liveAppointments, newRecord];
-    let finalTotalRows = Math.max(finalAppointments.length, liveTotalRows + 1);
-
     const res = await fetch('/api/sheets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -329,12 +297,16 @@ export const sheetService = {
     const result = (await res.json()) as {
       mode?: 'sheets' | 'prototype';
       synced?: boolean;
+      googleSheetConnected?: boolean;
+      spreadsheetUrl?: string | null;
       error?: string;
       data?: {
         ok?: boolean;
         error?: string;
+        dailySheetName?: string;
         tokenNo?: number;
         expectedTime?: string;
+        appointment?: AppointmentRecord;
         settings?: Partial<ClinicSettings>;
         appointments?: AppointmentRecord[];
         totalTodayRows?: number;
@@ -345,85 +317,116 @@ export const sheetService = {
       throw new Error(result.error);
     }
 
-    if (result.mode === 'sheets' && result.synced) {
-      mode = 'sheets';
-      if (typeof result.data?.tokenNo === 'number') {
-        newRecord.tokenNo = result.data.tokenNo;
-        newRecord.expectedTime =
-          result.data.expectedTime ||
-          calculateExpectedTime(
-            liveSettings.opdStartTime,
-            result.data.tokenNo,
-            liveSettings.patientsPerHour
-          );
-      }
-      if (Array.isArray(result.data?.appointments)) {
-        finalAppointments = result.data.appointments.map((apt) => ({
+    // 5. LIVE RECHECK AFTER BOOKING: Update token number, expected time, and queue from authoritative response
+    if (typeof result.data?.tokenNo === 'number') {
+      newRecord.tokenNo = result.data.tokenNo;
+      newRecord.expectedTime =
+        result.data.expectedTime ||
+        calculateExpectedTime(
+          liveSettings.opdStartTime,
+          result.data.tokenNo,
+          liveSettings.patientsPerHour
+        );
+    }
+
+    const finalAppointments = Array.isArray(result.data?.appointments)
+      ? result.data.appointments.map((apt) => ({
           ...apt,
           expectedTime: calculateExpectedTime(
             liveSettings.opdStartTime,
             apt.tokenNo,
             liveSettings.patientsPerHour
           ),
-        }));
-      }
-      if (typeof result.data?.totalTodayRows === 'number') {
-        finalTotalRows = Math.max(finalAppointments.length, result.data.totalTodayRows);
-      }
-    }
+        }))
+      : [...liveAppointments, newRecord];
+
+    const finalTotalRows = Math.max(
+      finalAppointments.length,
+      typeof result.data?.totalTodayRows === 'number'
+        ? result.data.totalTodayRows
+        : finalAppointments.length
+    );
 
     writeLocalAppointments(finalAppointments);
+
     return {
       appointment: newRecord,
       appointments: finalAppointments,
       settings: liveSettings,
       totalTodayRows: finalTotalRows,
-      mode,
+      dailySheetName: result.data?.dailySheetName || liveState.dailySheetName || dateString,
+      googleSheetConnected: Boolean(
+        result.googleSheetConnected ?? liveState.googleSheetConnected
+      ),
+      spreadsheetUrl: result.spreadsheetUrl || liveState.spreadsheetUrl || null,
+      mode: result.mode || liveState.mode,
     };
   },
 
   async updateSettings(params: {
     nextSettings: ClinicSettings;
     currentAppointments: AppointmentRecord[];
-  }): Promise<{ settings: ClinicSettings; appointments: AppointmentRecord[] }> {
-    const tokens = getInMemoryAdminTokens();
-    if (!tokens.idToken && !tokens.accessToken && !tokens.firebaseIdToken) {
-      throw new Error('Unauthorized account. Please sign in with an authorized Google Admin account.');
-    }
-
+    spreadsheetInput?: string;
+  }): Promise<{
+    settings: ClinicSettings;
+    appointments: AppointmentRecord[];
+    googleSheetConnected?: boolean;
+    spreadsheetUrl?: string | null;
+  }> {
     const cleanSettings = normalizeSettings(params.nextSettings);
+
+    writeLocalSettings(cleanSettings);
 
     const res = await fetch('/api/sheets', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${tokens.idToken || tokens.firebaseIdToken || ''}`,
       },
       body: JSON.stringify({
         action: 'updateSettings',
-        idToken: tokens.idToken,
-        accessToken: tokens.accessToken,
-        firebaseIdToken: tokens.firebaseIdToken,
         settings: cleanSettings,
+        spreadsheetInput: params.spreadsheetInput,
       }),
     });
 
-    if (res.status === 401 || res.status === 403) {
+    if (!res.ok) {
       const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errPayload.error || 'Unauthorized account.');
+      throw new Error(errPayload.error || 'Unable to save settings.');
     }
 
-    const recalculated = params.currentAppointments.map((apt) => ({
+    const payload = (await res.json().catch(() => ({}))) as {
+      googleSheetConnected?: boolean;
+      spreadsheetUrl?: string | null;
+      data?: {
+        settings?: Partial<ClinicSettings>;
+        appointments?: AppointmentRecord[];
+      };
+    };
+
+    const authoritativeSettings = payload.data?.settings
+      ? normalizeSettings(payload.data.settings)
+      : cleanSettings;
+
+    const sourceAppointments = Array.isArray(payload.data?.appointments)
+      ? payload.data.appointments
+      : params.currentAppointments;
+
+    const recalculated = sourceAppointments.map((apt) => ({
       ...apt,
       expectedTime: calculateExpectedTime(
-        cleanSettings.opdStartTime,
+        authoritativeSettings.opdStartTime,
         apt.tokenNo,
-        cleanSettings.patientsPerHour
+        authoritativeSettings.patientsPerHour
       ),
     }));
 
-    writeLocalSettings(cleanSettings);
+    writeLocalSettings(authoritativeSettings);
     writeLocalAppointments(recalculated);
-    return { settings: cleanSettings, appointments: recalculated };
+    return {
+      settings: authoritativeSettings,
+      appointments: recalculated,
+      googleSheetConnected: payload.googleSheetConnected,
+      spreadsheetUrl: payload.spreadsheetUrl,
+    };
   },
 };

@@ -6,6 +6,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import firebaseConfig from '@/firebase-applet-config.json';
+import { AppointmentRecord, ClinicSettings } from '@/src/utils/clinicLogic';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -17,7 +18,7 @@ googleProvider.addScope('https://www.googleapis.com/auth/drive.readonly');
 googleProvider.addScope('https://www.googleapis.com/auth/spreadsheets');
 googleProvider.addScope('https://www.googleapis.com/auth/spreadsheets.readonly');
 googleProvider.setCustomParameters({
-  prompt: 'select_account',
+  prompt: 'consent select_account',
 });
 
 // Tokens cached strictly in memory (never in localStorage or sessionStorage)
@@ -54,9 +55,17 @@ export function clearInMemoryAdminTokens(): void {
   cachedAdminEmail = null;
 }
 
-export async function signInAndVerifyGoogleAdmin(): Promise<{
+export async function signInAndConnectGoogleSheets(spreadsheetInput?: string): Promise<{
   ok: boolean;
   session?: GoogleAdminSession;
+  googleSheetConnected?: boolean;
+  spreadsheetUrl?: string | null;
+  dailySheetName?: string;
+  data?: {
+    settings?: Partial<ClinicSettings>;
+    appointments?: AppointmentRecord[];
+    totalTodayRows?: number;
+  };
   error?: string;
 }> {
   try {
@@ -67,50 +76,62 @@ export async function signInAndVerifyGoogleAdmin(): Promise<{
     const firebaseIdToken = await result.user.getIdToken();
     const userEmail = (result.user.email || '').trim().toLowerCase();
 
-    if (!userEmail) {
-      await signOut(auth);
-      clearInMemoryAdminTokens();
-      return { ok: false, error: 'Unauthorized account.' };
+    if (!googleAccessToken) {
+      return {
+        ok: false,
+        error: 'Google OAuth did not return a Sheets access token. Please allow Google Sheets permissions in the popup.',
+      };
     }
 
-    // Verify token & admin email whitelist server-side
-    const verifyRes = await fetch('/api/sheets', {
+    // Send the Google OAuth accessToken to /api/sheets so the server auto-creates
+    // the Google Spreadsheet and today's separate date tab (YYYY-MM-DD) in the user's Google Sheets!
+    const connectRes = await fetch('/api/sheets', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${googleIdToken || firebaseIdToken}`,
       },
       body: JSON.stringify({
-        action: 'verifyAdminToken',
+        action: 'connectGoogleSheets',
+        email: userEmail,
         idToken: googleIdToken,
         accessToken: googleAccessToken,
         firebaseIdToken,
+        spreadsheetInput: spreadsheetInput?.trim() || undefined,
       }),
     });
 
-    const verifyData = (await verifyRes.json()) as {
+    const connectData = (await connectRes.json()) as {
       ok?: boolean;
-      authorized?: boolean;
-      email?: string;
+      googleSheetConnected?: boolean;
+      spreadsheetUrl?: string | null;
+      dailySheetName?: string;
+      data?: {
+        settings?: Partial<ClinicSettings>;
+        appointments?: AppointmentRecord[];
+        totalTodayRows?: number;
+      };
       error?: string;
     };
 
-    if (!verifyRes.ok || !verifyData.authorized) {
-      await signOut(auth);
-      clearInMemoryAdminTokens();
+    if (!connectRes.ok || connectData.ok === false) {
       return {
         ok: false,
-        error: verifyData.error || 'Unauthorized account.',
+        error: connectData.error || 'Could not auto-create or connect Google Sheet.',
       };
     }
 
     cachedGoogleIdToken = googleIdToken;
     cachedGoogleAccessToken = googleAccessToken;
     cachedFirebaseIdToken = firebaseIdToken;
-    cachedAdminEmail = verifyData.email || userEmail;
+    cachedAdminEmail = userEmail || 'admin@clinic';
 
     return {
       ok: true,
+      googleSheetConnected: Boolean(connectData.googleSheetConnected),
+      spreadsheetUrl: connectData.spreadsheetUrl || null,
+      dailySheetName: connectData.dailySheetName,
+      data: connectData.data,
       session: {
         email: cachedAdminEmail,
         displayName: result.user.displayName || cachedAdminEmail,
@@ -119,16 +140,23 @@ export async function signInAndVerifyGoogleAdmin(): Promise<{
       },
     };
   } catch (err: unknown) {
-    clearInMemoryAdminTokens();
     const code = (err as { code?: string })?.code || '';
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return { ok: false, error: 'Google sign-in popup was closed.' };
+      return { ok: false, error: 'Google sign-in popup was closed before completing.' };
     }
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Google authentication failed.',
+      error: err instanceof Error ? err.message : 'Google Sheets connection failed.',
     };
   }
+}
+
+export async function signInAndVerifyGoogleAdmin(): Promise<{
+  ok: boolean;
+  session?: GoogleAdminSession;
+  error?: string;
+}> {
+  return signInAndConnectGoogleSheets();
 }
 
 export async function signOutGoogleAdmin(): Promise<void> {
