@@ -10,29 +10,19 @@ import React, {
   useState,
 } from 'react';
 import { MotionConfig } from 'motion/react';
-import {
-  GoogleAdminSession,
-  signInAndConnectGoogleSheets,
-  signOutGoogleAdmin,
-} from '@/src/services/googleAdminAuth';
-import { getDefaultSettings, normalizeSettings, sheetService } from '@/src/services/sheetService';
+import { getDefaultSettings, sheetService } from '@/src/services/sheetService';
 import {
   AppointmentRecord,
   BookingWindowEvaluation,
   ClinicSettings,
   SiteLanguage,
-  calculateExpectedTime,
   evaluateBookingWindowIST,
-  getCurrentServingToken,
   getISTDateComponents,
-  getSmartNextTokenNumber,
 } from '@/src/utils/clinicLogic';
 
 interface ClinicContextValue {
   isHydrated: boolean;
-  syncMode: 'sheets' | 'prototype';
-  googleSheetConnected: boolean;
-  spreadsheetUrl: string | null;
+  isLoadingSheet: boolean;
   dailySheetName: string;
   language: SiteLanguage;
   setLanguage: (lang: SiteLanguage) => void;
@@ -41,140 +31,130 @@ interface ClinicContextValue {
   setPreselectedProblem: (val: string) => void;
   settings: ClinicSettings;
   appointments: AppointmentRecord[];
-  totalTodayRows: number;
+  bookedCount: number;
+  dailyLimit: number;
+  remainingSlots: number;
+  nextToken: number | null;
+  expectedTime: string;
+  withinWindow: boolean;
+  isBookingOpen: boolean;
   bookingWindowEval: BookingWindowEvaluation;
   effectiveBookingState: 'open' | 'countdown' | 'full';
-  remainingSlots: number;
   currentServingToken: number;
-  nextTokenNumber: number;
+  nextTokenNumber: number | null;
   nextExpectedTime: string;
   latestReceipt: AppointmentRecord | null;
   setLatestReceipt: (record: AppointmentRecord | null) => void;
   isSubmittingBooking: boolean;
   refreshLiveSheetState: () => Promise<void>;
-  connectGoogleSheet: (spreadsheetInput?: string) => Promise<{
-    ok: boolean;
-    spreadsheetUrl?: string | null;
-    error?: string;
-  }>;
   bookAppointment: (input: {
     patientName: string;
     mobile: string;
     problem: string;
-    customSymptom?: string;
   }) => Promise<AppointmentRecord>;
-  adminSession: GoogleAdminSession | null;
-  isAuthenticatedAdmin: boolean;
-  isSigningInAdmin: boolean;
-  adminAuthError: string | null;
-  clearAdminAuthError: () => void;
-  loginWithGoogleAdmin: () => Promise<{ ok: boolean; error?: string }>;
-  logoutGoogleAdmin: () => Promise<void>;
   isAdminEditOpen: boolean;
   openAdminEditModal: () => void;
   closeAdminEditModal: () => void;
-  saveClinicSettings: (next: ClinicSettings, spreadsheetInput?: string) => Promise<void>;
+  saveClinicSettings: (next: ClinicSettings) => Promise<void>;
 }
 
 const ClinicContext = createContext<ClinicContextValue | null>(null);
 
 export function ClinicProvider({ children }: { children: React.ReactNode }) {
+  // Never initialize nextToken to a hardcoded default like 1; keep it null until GET arrives
+  const [isLoadingSheet, setIsLoadingSheet] = useState<boolean>(true);
+  const [nextToken, setNextToken] = useState<number | null>(null);
+  const [bookedCount, setBookedCount] = useState<number>(0);
+  const [dailyLimit, setDailyLimit] = useState<number>(80);
+  const [remainingSlots, setRemainingSlots] = useState<number>(80);
+  const [expectedTime, setExpectedTime] = useState<string>('--:--');
+  const [withinWindow, setWithinWindow] = useState<boolean>(false);
+  const [isBookingOpen, setIsBookingOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<ClinicSettings>(getDefaultSettings);
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
-  const [totalTodayRows, setTotalTodayRows] = useState<number>(0);
   const [dailySheetName, setDailySheetName] = useState<string>(
     () => getISTDateComponents().dateString
   );
-  const [syncMode, setSyncMode] = useState<'sheets' | 'prototype'>('prototype');
-  const [googleSheetConnected, setGoogleSheetConnected] = useState<boolean>(false);
-  const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const [language, setLanguageState] = useState<SiteLanguage>('en');
   const [preselectedProblem, setPreselectedProblem] = useState<string>('');
   const [latestReceipt, setLatestReceipt] = useState<AppointmentRecord | null>(null);
   const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
   const [clockTick, setClockTick] = useState<Date>(() => new Date());
-
-  // Admin Edit Panel is open to all visitors right now per user request
-  const [adminSession, setAdminSession] = useState<GoogleAdminSession | null>({
-    email: 'admin@clinic',
-    displayName: 'Clinic Admin',
-    idToken: 'open-visitor-admin',
-    accessToken: null,
-  });
-  const [isSigningInAdmin, setIsSigningInAdmin] = useState(false);
-  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
   const [isAdminEditOpen, setIsAdminEditOpen] = useState(false);
 
   const bookingLockRef = useRef(false);
 
+  const applyBackendState = useCallback(
+    (loaded: Awaited<ReturnType<typeof sheetService.loadState>>) => {
+      setNextToken(loaded.nextToken);
+      setBookedCount(loaded.bookedCount);
+      setDailyLimit(loaded.dailyLimit);
+      setRemainingSlots(loaded.remainingSlots);
+      setExpectedTime(loaded.expectedTime);
+      setWithinWindow(loaded.withinWindow);
+      setIsBookingOpen(loaded.isBookingOpen);
+      setSettings(loaded.settings);
+      setAppointments(loaded.appointments);
+      setDailySheetName(loaded.dailySheetName);
+      setIsLoadingSheet(false);
+      setClockTick(new Date());
+    },
+    []
+  );
+
   const refreshLiveSheetState = useCallback(async () => {
     try {
       const loaded = await sheetService.loadState();
-      setSettings(loaded.settings);
-      setAppointments(loaded.appointments);
-      setTotalTodayRows(loaded.totalTodayRows);
-      setDailySheetName(loaded.dailySheetName);
-      setSyncMode(loaded.mode);
-      setGoogleSheetConnected(loaded.googleSheetConnected);
-      if (loaded.spreadsheetUrl) {
-        setSpreadsheetUrl(loaded.spreadsheetUrl);
-      }
-      setClockTick(new Date());
+      applyBackendState(loaded);
     } catch {
-      // Keep current state cleanly on transient offline error
+      setIsLoadingSheet(false);
     }
-  }, []);
+  }, [applyBackendState]);
 
-  // 1. Live Google Sheet Sync on Page Load + Every 8 Seconds Polling + Window Focus
+  // 1. Auto-fetch GET ${SCRIPT_URL}?t=${Date.now()} on page load, tab focus, and every 30 seconds
   useEffect(() => {
     let active = true;
+
     sheetService
       .loadState()
       .then((loaded) => {
         if (!active) return;
-        setSettings(loaded.settings);
-        setAppointments(loaded.appointments);
-        setTotalTodayRows(loaded.totalTodayRows);
-        setDailySheetName(loaded.dailySheetName);
-        setSyncMode(loaded.mode);
-        setGoogleSheetConnected(loaded.googleSheetConnected);
-        if (loaded.spreadsheetUrl) {
-          setSpreadsheetUrl(loaded.spreadsheetUrl);
-        }
-        setClockTick(new Date());
-        try {
-          const savedLang = window.localStorage.getItem('clinic_lang_v1');
-          if (savedLang === 'hi' || savedLang === 'en') {
-            setLanguageState(savedLang);
-          }
-        } catch {
-          // Ignore storage access errors
-        }
+        applyBackendState(loaded);
         setIsHydrated(true);
       })
       .catch(() => {
         if (!active) return;
+        setIsLoadingSheet(false);
         setIsHydrated(true);
       });
 
+    // Auto-poll ${SCRIPT_URL}?t=${Date.now()} every 30 seconds in the background
     const pollInterval = window.setInterval(() => {
       void refreshLiveSheetState();
-    }, 8000);
+    }, 30000);
 
     const onWindowFocus = () => {
       void refreshLiveSheetState();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshLiveSheetState();
+      }
+    };
+
     window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       active = false;
       window.clearInterval(pollInterval);
       window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshLiveSheetState]);
+  }, [applyBackendState, refreshLiveSheetState]);
 
-  // 2. 1-second tick for real-time IST booking window unlock/lock
+  // 2. 1-second clock tick for live IST countdown timers
   useEffect(() => {
     const timer = window.setInterval(() => {
       setClockTick(new Date());
@@ -184,146 +164,75 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
 
   const setLanguage = useCallback((lang: SiteLanguage) => {
     setLanguageState(lang);
-    try {
-      window.localStorage.setItem('clinic_lang_v1', lang);
-    } catch {
-      // Ignore storage errors
-    }
   }, []);
 
   const toggleLanguage = useCallback(() => {
-    setLanguageState((prev) => {
-      const next: SiteLanguage = prev === 'en' ? 'hi' : 'en';
-      try {
-        window.localStorage.setItem('clinic_lang_v1', next);
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
+    setLanguageState((prev) => (prev === 'en' ? 'hi' : 'en'));
   }, []);
 
-  const bookedCount = Math.max(appointments.length, totalTodayRows);
-  const remainingSlots = Math.max(0, settings.dailyLimit - bookedCount);
-
-  const bookingWindowEval = useMemo(
-    () => evaluateBookingWindowIST(settings, bookedCount, clockTick),
-    [settings, bookedCount, clockTick]
-  );
+  const bookingWindowEval = useMemo(() => {
+    const baseEval = evaluateBookingWindowIST(settings, bookedCount, clockTick);
+    // Strictly align canBook & effectiveBookingState with backend's authoritative isBookingOpen & withinWindow
+    if (isLoadingSheet) {
+      return {
+        ...baseEval,
+        canBook: false,
+      };
+    }
+    const effectiveState: 'open' | 'countdown' | 'full' = isBookingOpen
+      ? 'open'
+      : remainingSlots <= 0
+        ? 'full'
+        : 'countdown';
+    const detailedState: BookingWindowEvaluation['detailedState'] = isBookingOpen
+      ? 'open'
+      : settings.bookingStatus !== 'OPEN'
+        ? 'paused'
+        : remainingSlots <= 0
+          ? 'full'
+          : baseEval.detailedState === 'open'
+            ? 'after_window'
+            : baseEval.detailedState;
+    return {
+      ...baseEval,
+      canBook: isBookingOpen,
+      effectiveBookingState: effectiveState,
+      detailedState,
+    };
+  }, [settings, bookedCount, clockTick, isLoadingSheet, isBookingOpen, remainingSlots]);
 
   const effectiveBookingState = bookingWindowEval.effectiveBookingState;
-  const currentServingToken = getCurrentServingToken(appointments);
-  const nextTokenNumber = getSmartNextTokenNumber(appointments, totalTodayRows);
-  const nextExpectedTime = calculateExpectedTime(
-    settings.opdStartTime,
-    nextTokenNumber,
-    settings.patientsPerHour
-  );
+  const currentServingToken =
+    nextToken !== null ? Math.max(1, bookedCount > 0 ? nextToken - 1 : 1) : 1;
 
   const bookAppointment = useCallback(
-    async (input: {
-      patientName: string;
-      mobile: string;
-      problem: string;
-      customSymptom?: string;
-    }) => {
+    async (input: { patientName: string; mobile: string; problem: string }) => {
       if (bookingLockRef.current) {
         throw new Error('Booking already in progress.');
+      }
+      if (!isBookingOpen) {
+        throw new Error('Booking window is currently closed.');
       }
       bookingLockRef.current = true;
       setIsSubmittingBooking(true);
 
       try {
-        const result = await sheetService.createAppointment({
-          ...input,
-          currentSettings: settings,
-          currentAppointments: appointments,
+        const result = await sheetService.bookPatientToken({
+          name: input.patientName,
+          phone: input.mobile,
+          problem: input.problem,
         });
-        setSettings(result.settings);
-        setAppointments(result.appointments);
-        setTotalTodayRows(result.totalTodayRows);
-        setDailySheetName(result.dailySheetName);
-        setSyncMode(result.mode);
-        setGoogleSheetConnected(result.googleSheetConnected);
-        if (result.spreadsheetUrl) {
-          setSpreadsheetUrl(result.spreadsheetUrl);
-        }
+        // Immediately re-fetch GET (?t=${Date.now()}) so the next patient sees the updated nextToken
+        await refreshLiveSheetState();
         setLatestReceipt(result.appointment);
-        setClockTick(new Date());
         return result.appointment;
       } finally {
         bookingLockRef.current = false;
         setIsSubmittingBooking(false);
       }
     },
-    [appointments, settings]
+    [isBookingOpen, refreshLiveSheetState]
   );
-
-  const connectGoogleSheet = useCallback(
-    async (spreadsheetInput?: string) => {
-      if (isSigningInAdmin) {
-        return { ok: false, error: 'Google Sheets connection already in progress.' };
-      }
-      setIsSigningInAdmin(true);
-      setAdminAuthError(null);
-      try {
-        const res = await signInAndConnectGoogleSheets(spreadsheetInput);
-        if (!res.ok) {
-          setAdminAuthError(res.error || 'Could not connect Google Sheets.');
-          return { ok: false, error: res.error };
-        }
-        if (res.session) {
-          setAdminSession(res.session);
-        }
-        setGoogleSheetConnected(true);
-        setSyncMode('sheets');
-        if (res.spreadsheetUrl) {
-          setSpreadsheetUrl(res.spreadsheetUrl);
-        }
-        if (res.dailySheetName) {
-          setDailySheetName(res.dailySheetName);
-        }
-        if (res.data?.settings) {
-          setSettings(normalizeSettings(res.data.settings));
-        }
-        if (Array.isArray(res.data?.appointments)) {
-          setAppointments(res.data.appointments);
-          setTotalTodayRows(
-            Math.max(
-              res.data.appointments.length,
-              typeof res.data.totalTodayRows === 'number'
-                ? res.data.totalTodayRows
-                : res.data.appointments.length
-            )
-          );
-        } else {
-          await refreshLiveSheetState();
-        }
-        return {
-          ok: true,
-          spreadsheetUrl: res.spreadsheetUrl || null,
-        };
-      } finally {
-        setIsSigningInAdmin(false);
-      }
-    },
-    [isSigningInAdmin, refreshLiveSheetState]
-  );
-
-  const loginWithGoogleAdmin = useCallback(async () => {
-    const res = await connectGoogleSheet();
-    return { ok: res.ok, error: res.error };
-  }, [connectGoogleSheet]);
-
-  const logoutGoogleAdmin = useCallback(async () => {
-    await signOutGoogleAdmin();
-    setIsAdminEditOpen(false);
-    setAdminAuthError(null);
-  }, []);
-
-  const clearAdminAuthError = useCallback(() => {
-    setAdminAuthError(null);
-  }, []);
 
   const openAdminEditModal = useCallback(() => {
     setIsAdminEditOpen(true);
@@ -334,36 +243,18 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveClinicSettings = useCallback(
-    async (next: ClinicSettings, spreadsheetInput?: string) => {
-      setSettings(next);
-      setClockTick(new Date());
-
-      const updated = await sheetService.updateSettings({
-        nextSettings: next,
-        currentAppointments: appointments,
-        spreadsheetInput,
-      });
-      setSettings(updated.settings);
-      setAppointments(updated.appointments);
-      if (typeof updated.googleSheetConnected === 'boolean') {
-        setGoogleSheetConnected(updated.googleSheetConnected);
-      }
-      if (updated.spreadsheetUrl) {
-        setSpreadsheetUrl(updated.spreadsheetUrl);
-      }
-      setClockTick(new Date());
+    async (next: ClinicSettings) => {
+      await sheetService.updateSettings(next);
+      // Immediately re-fetch GET (?t=${Date.now()}) after saving settings
+      await refreshLiveSheetState();
     },
-    [appointments]
+    [refreshLiveSheetState]
   );
-
-  const isAuthenticatedAdmin = true;
 
   const contextValue = useMemo<ClinicContextValue>(
     () => ({
       isHydrated,
-      syncMode,
-      googleSheetConnected,
-      spreadsheetUrl,
+      isLoadingSheet,
       dailySheetName,
       language,
       setLanguage,
@@ -372,26 +263,23 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       setPreselectedProblem,
       settings,
       appointments,
-      totalTodayRows,
+      bookedCount,
+      dailyLimit,
+      remainingSlots,
+      nextToken,
+      expectedTime,
+      withinWindow,
+      isBookingOpen,
       bookingWindowEval,
       effectiveBookingState,
-      remainingSlots,
       currentServingToken,
-      nextTokenNumber,
-      nextExpectedTime,
+      nextTokenNumber: nextToken,
+      nextExpectedTime: expectedTime,
       latestReceipt,
       setLatestReceipt,
       isSubmittingBooking,
       refreshLiveSheetState,
-      connectGoogleSheet,
       bookAppointment,
-      adminSession,
-      isAuthenticatedAdmin,
-      isSigningInAdmin,
-      adminAuthError,
-      clearAdminAuthError,
-      loginWithGoogleAdmin,
-      logoutGoogleAdmin,
       isAdminEditOpen,
       openAdminEditModal,
       closeAdminEditModal,
@@ -399,9 +287,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       isHydrated,
-      syncMode,
-      googleSheetConnected,
-      spreadsheetUrl,
+      isLoadingSheet,
       dailySheetName,
       language,
       setLanguage,
@@ -409,25 +295,20 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       preselectedProblem,
       settings,
       appointments,
-      totalTodayRows,
+      bookedCount,
+      dailyLimit,
+      remainingSlots,
+      nextToken,
+      expectedTime,
+      withinWindow,
+      isBookingOpen,
       bookingWindowEval,
       effectiveBookingState,
-      remainingSlots,
       currentServingToken,
-      nextTokenNumber,
-      nextExpectedTime,
       latestReceipt,
       isSubmittingBooking,
       refreshLiveSheetState,
-      connectGoogleSheet,
       bookAppointment,
-      adminSession,
-      isAuthenticatedAdmin,
-      isSigningInAdmin,
-      adminAuthError,
-      clearAdminAuthError,
-      loginWithGoogleAdmin,
-      logoutGoogleAdmin,
       isAdminEditOpen,
       openAdminEditModal,
       closeAdminEditModal,

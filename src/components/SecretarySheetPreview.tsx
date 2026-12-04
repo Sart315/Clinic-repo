@@ -4,11 +4,8 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  ExternalLink,
   FileSpreadsheet,
-  Link2,
   Loader2,
-  RefreshCw,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -17,37 +14,32 @@ import { ClinicSettings, normalizeTime24 } from '@/src/utils/clinicLogic';
 
 /**
  * Lower-Side Floating "Edit" Button & Minimalist Admin Edit Panel
- * - Open and visible to all visitors per user request (no Google login barrier to edit controls).
- * - Includes 1-click "Connect & Auto-Create Google Sheet" which creates a real Google Spreadsheet
- *   in the user's Google account with a separate daily tab for every IST day (YYYY-MM-DD).
- * - Displays today's live Google Sheet bookings list, live next token number, live expected time,
- *   and 1-tap booking window presets so changing booking times works immediately.
+ * - No manual sheet creation or sync buttons (sheet creation, 7-day cleanup,
+ *   and Weekly Recap happen 100% automatically on the backend).
+ * - Edits Booking_Start_Time, Booking_End_Time, OPD_Start_Time, Daily_Limit (up to 300),
+ *   Patients_Per_Hour, and Booking_Status (OPEN / CLOSED) in 24-hour HH:mm format.
+ * - Immediately re-fetches GET (?t=Date.now()) after saving while preserving same-day
+ *   bookedCount and nextToken continuity.
  */
 export function SecretarySheetPreview() {
   const {
+    isLoadingSheet,
     isAdminEditOpen,
     openAdminEditModal,
     closeAdminEditModal,
     settings,
     saveClinicSettings,
-    refreshLiveSheetState,
     dailySheetName,
-    googleSheetConnected,
-    spreadsheetUrl,
-    connectGoogleSheet,
-    appointments,
-    nextTokenNumber,
-    nextExpectedTime,
-    totalTodayRows,
-    bookingWindowEval,
+    nextToken,
+    expectedTime,
+    bookedCount,
+    dailyLimit,
+    remainingSlots,
+    isBookingOpen,
   } = useClinic();
 
   const [draft, setDraft] = useState<ClinicSettings>(settings);
-  const [sheetUrlInput, setSheetUrlInput] = useState('');
-  const [showUrlField, setShowUrlField] = useState(false);
-  const [isConnectingSheet, setIsConnectingSheet] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [isRechecking, setIsRechecking] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -61,38 +53,6 @@ export function SecretarySheetPreview() {
 
   const isBookingActive = draft.bookingStatus === 'OPEN';
 
-  const handleConnectGoogleSheet = async () => {
-    if (isConnectingSheet) return;
-    setIsConnectingSheet(true);
-    setFeedback(null);
-    try {
-      const res = await connectGoogleSheet(sheetUrlInput.trim() || undefined);
-      setFeedback({
-        type: res.ok ? 'ok' : 'err',
-        text: res.ok
-          ? `Google Sheet connected & daily tab (${dailySheetName}) created!`
-          : res.error || 'Could not connect Google Sheet.',
-      });
-    } finally {
-      setIsConnectingSheet(false);
-    }
-  };
-
-  const handleRecheckSheet = async () => {
-    if (isRechecking) return;
-    setIsRechecking(true);
-    setFeedback(null);
-    try {
-      await refreshLiveSheetState();
-      setFeedback({
-        type: 'ok',
-        text: `Rechecked Google Sheet (${dailySheetName}): ${totalTodayRows} booked today · Next is Token #${nextTokenNumber}`,
-      });
-    } finally {
-      setIsRechecking(false);
-    }
-  };
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
@@ -101,17 +61,18 @@ export function SecretarySheetPreview() {
     try {
       const normalizedNext: ClinicSettings = {
         ...draft,
-        dailyLimit: Math.max(1, Math.min(500, Math.floor(Number(draft.dailyLimit) || 80))),
-        patientsPerHour: Math.max(1, Math.min(30, Math.floor(Number(draft.patientsPerHour) || 8))),
+        dailyLimit: Math.max(1, Math.min(300, Math.floor(Number(draft.dailyLimit) || 80))),
+        patientsPerHour: Math.max(1, Math.min(60, Math.floor(Number(draft.patientsPerHour) || 8))),
         opdStartTime: normalizeTime24(draft.opdStartTime, '09:30'),
         bookingOpenTime: normalizeTime24(draft.bookingOpenTime, '07:00'),
         bookingCloseTime: normalizeTime24(draft.bookingCloseTime, '09:00'),
+        bookingStatus: draft.bookingStatus === 'OPEN' ? 'OPEN' : 'CLOSED',
       };
       await saveClinicSettings(normalizedNext);
       setDraft(normalizedNext);
       setFeedback({
         type: 'ok',
-        text: `Saved! Booking window is now ${normalizedNext.bookingOpenTime} – ${normalizedNext.bookingCloseTime} IST.`,
+        text: `Settings saved (${normalizedNext.bookingOpenTime} – ${normalizedNext.bookingCloseTime} IST, Status: ${normalizedNext.bookingStatus}). Queue continues seamlessly.`,
       });
     } catch (err) {
       setFeedback({
@@ -125,7 +86,7 @@ export function SecretarySheetPreview() {
 
   return (
     <>
-      {/* Lower-Side Floating "Edit" Button (Heritage Forest Green #2F4841 — Open to All Visitors) */}
+      {/* Lower-Side Floating "Edit" Button (Heritage Forest Green #2F4841) */}
       <button
         type="button"
         data-testid="admin-floating-edit-btn"
@@ -140,7 +101,7 @@ export function SecretarySheetPreview() {
         <span>Edit</span>
       </button>
 
-      {/* Compact Bottom Drawer / Modal with Live Daily Google Sheet Auto-Create, Recheck & Controls */}
+      {/* Admin Settings Panel (Zero manual sheet buttons; automatic backend sync) */}
       {isAdminEditOpen && (
         <div
           role="dialog"
@@ -157,10 +118,10 @@ export function SecretarySheetPreview() {
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#E2E8F0] bg-[#2F4841] px-5 py-4 text-white">
               <div>
                 <h2 id="admin-edit-drawer-title" className="font-display text-lg font-bold">
-                  Admin Edit Panel
+                  Admin Settings Panel
                 </h2>
                 <p className="text-[11px] text-white/85">
-                  Auto Daily Google Sheet Tab: <strong className="font-mono">{dailySheetName}</strong>
+                  Live Google Sheet Date: <strong className="font-mono">{dailySheetName}</strong>
                 </p>
               </div>
               <button
@@ -173,171 +134,62 @@ export function SecretarySheetPreview() {
               </button>
             </div>
 
-            {/* Google Sheet Auto-Creation & Live Sync Bar */}
-            <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[#0F172A]">
-                  <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#2F4841]" aria-hidden="true" />
-                  <span>
-                    Booked Today: <strong>{totalTodayRows}</strong> · Next:{' '}
-                    <strong className="text-[#1D4ED8]">Token #{nextTokenNumber}</strong> (
-                    {nextExpectedTime})
+            {/* Live Queue Status Bar (Read-only from Google Sheets GET response) */}
+            <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 text-xs">
+              <div className="flex items-center gap-2 text-[#0F172A]">
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#2F4841]" aria-hidden="true" />
+                {isLoadingSheet || nextToken === null ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#475569]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Loading live queue from Google Sheets…</span>
                   </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRecheckSheet}
-                  disabled={isRechecking}
-                  data-testid="admin-recheck-sheet-btn"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-bold text-[#2F4841] hover:bg-[#F1F5F9] disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-3 w-3 ${isRechecking ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  <span>Recheck Sheet</span>
-                </button>
-              </div>
-
-              {/* Connect / Auto-Create Google Sheet OR Open Live Google Sheet */}
-              <div className="mt-2.5 rounded-2xl border border-[#CBD5E1] bg-white p-3">
-                {googleSheetConnected && spreadsheetUrl ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#065F46]">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
-                      <span>Google Sheet Active (Tab: {dailySheetName})</span>
-                    </div>
-                    <a
-                      href={spreadsheetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid="open-live-google-sheet-link"
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#2F4841] px-2.5 py-1 text-[11px] font-bold text-white hover:opacity-95"
-                    >
-                      <span>Open Google Sheet</span>
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  </div>
                 ) : (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] font-semibold text-[#334155]">
-                        Auto-create live Google Sheet with daily tab{' '}
-                        <strong className="font-mono text-[#0F172A]">{dailySheetName}</strong>:
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setShowUrlField((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1D4ED8] hover:underline"
-                      >
-                        <Link2 className="h-3 w-3" />
-                        <span>{showUrlField ? 'Hide Sheet URL' : 'Have an existing Sheet URL?'}</span>
-                      </button>
-                    </div>
-
-                    {showUrlField && (
-                      <input
-                        type="text"
-                        value={sheetUrlInput}
-                        onChange={(e) => setSheetUrlInput(e.target.value)}
-                        placeholder="Paste Google Sheet URL or Web App URL (optional)"
-                        className="block w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#2F4841] focus:bg-white focus:outline-none"
-                      />
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={handleConnectGoogleSheet}
-                      disabled={isConnectingSheet}
-                      data-testid="connect-google-sheet-btn"
-                      className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#1E40AF] disabled:opacity-60"
-                    >
-                      {isConnectingSheet ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                          <span>Creating Daily Google Sheet ({dailySheetName})…</span>
-                        </>
-                      ) : (
-                        <>
-                          <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {sheetUrlInput.trim()
-                              ? 'Link & Sync This Google Sheet'
-                              : '1-Click Auto-Create Live Google Sheet'}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Live Today's Bookings Preview (Synced from Google Sheet) */}
-              <div className="mt-2.5 rounded-2xl border border-[#E2E8F0] bg-white p-2.5">
-                <div className="flex items-center justify-between text-[11px] font-bold text-[#0F172A]">
-                  <span>Today&apos;s Sheet Rows ({dailySheetName})</span>
-                  <span className="font-mono text-[#1D4ED8]">{appointments.length} rows</span>
-                </div>
-                {appointments.length === 0 ? (
-                  <p className="mt-1 text-[11px] text-[#64748B]">
-                    No bookings in today&apos;s sheet yet. First booking starts at Token #1.
-                  </p>
-                ) : (
-                  <ul className="mt-1.5 max-h-28 space-y-1 overflow-y-auto pr-1">
-                    {appointments.map((apt) => (
-                      <li
-                        key={apt.id || `tok-${apt.tokenNo}`}
-                        className="flex items-center justify-between rounded-lg bg-[#F8FAFC] px-2.5 py-1 text-[11px]"
-                      >
-                        <span className="font-bold text-[#0F172A]">
-                          <strong className="font-mono text-[#1D4ED8]">#{apt.tokenNo}</strong>{' '}
-                          {apt.patientName}
-                        </span>
-                        <span className="font-mono text-[10px] font-semibold text-[#475569]">
-                          {apt.expectedTime}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <span>
+                    Booked: <strong>{bookedCount}/{dailyLimit}</strong> ({remainingSlots} left) · Next:{' '}
+                    <strong className="text-[#1D4ED8]">Token #{nextToken}</strong> ({expectedTime})
+                  </span>
                 )}
               </div>
             </div>
 
             <form onSubmit={handleSave} className="space-y-4 p-5">
-              {/* 1. Everyday Patient Limit */}
+              {/* 1. Daily_Limit (1 to 300) */}
               <div>
                 <label
                   htmlFor="admin-daily-limit"
                   className="block text-xs font-bold text-[#0F172A]"
                 >
-                  1. Everyday Patient Limit
+                  1. Daily Patient Limit (Max 300)
                 </label>
                 <input
                   id="admin-daily-limit"
                   type="number"
                   min={1}
-                  max={500}
+                  max={300}
                   value={draft.dailyLimit}
                   onChange={(e) =>
                     setDraft((prev) => ({
                       ...prev,
-                      dailyLimit: Math.max(1, parseInt(e.target.value || '1', 10)),
+                      dailyLimit: Math.max(
+                        1,
+                        Math.min(300, parseInt(e.target.value || '1', 10))
+                      ),
                     }))
                   }
                   className="mt-1.5 block min-h-[42px] w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2 font-mono text-sm font-semibold tabular-nums text-[#0F172A] focus:border-[#2F4841] focus:bg-white focus:outline-none"
                 />
               </div>
 
-              {/* 2. Stop / Resume Booking Toggle Switch */}
+              {/* 2. Booking_Status (OPEN / CLOSED) */}
               <div className="flex items-center justify-between rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
                 <div>
                   <span className="block text-xs font-bold text-[#0F172A]">
-                    2. Stop / Resume Booking
+                    2. Booking Status (OPEN / CLOSED)
                   </span>
                   <span className="text-[11px] text-[#475569]">
                     {isBookingActive
-                      ? `Active (${bookingWindowEval.canBook ? 'Form Unlocked Now' : 'Waiting for Window Time'})`
-                      : 'Paused (Emergency Stop Active)'}
+                      ? `OPEN (${isBookingOpen ? 'Accepting Bookings Now' : 'Waiting for Window Time'})`
+                      : 'CLOSED (Bookings Stopped)'}
                   </span>
                 </div>
                 <button
@@ -348,7 +200,7 @@ export function SecretarySheetPreview() {
                   onClick={() =>
                     setDraft((prev) => ({
                       ...prev,
-                      bookingStatus: prev.bookingStatus === 'OPEN' ? 'PAUSED' : 'OPEN',
+                      bookingStatus: prev.bookingStatus === 'OPEN' ? 'CLOSED' : 'OPEN',
                     }))
                   }
                   className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
@@ -363,11 +215,11 @@ export function SecretarySheetPreview() {
                 </button>
               </div>
 
-              {/* 3. Booking Window (IST) + Quick Unlock Presets */}
+              {/* 3. Booking_Start_Time & Booking_End_Time (24h HH:mm IST) */}
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="block text-xs font-bold text-[#0F172A]">
-                    3. Booking Window (IST)
+                    3. Booking Window (24h HH:mm IST)
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -384,7 +236,7 @@ export function SecretarySheetPreview() {
                       className="inline-flex items-center gap-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#065F46] hover:bg-[#D1FAE5]"
                     >
                       <Clock className="h-3 w-3" aria-hidden="true" />
-                      <span>Open All Day (24h)</span>
+                      <span>Open All Day (00:00–23:59)</span>
                     </button>
                     <button
                       type="button"
@@ -398,7 +250,7 @@ export function SecretarySheetPreview() {
                       }
                       className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F1F5F9]"
                     >
-                      7–9 AM
+                      07:00–09:00
                     </button>
                   </div>
                 </div>
@@ -409,7 +261,7 @@ export function SecretarySheetPreview() {
                       htmlFor="admin-window-open"
                       className="block text-[11px] font-semibold text-[#475569]"
                     >
-                      Open Time (24h IST)
+                      Booking_Start_Time (HH:mm)
                     </label>
                     <input
                       id="admin-window-open"
@@ -429,7 +281,7 @@ export function SecretarySheetPreview() {
                       htmlFor="admin-window-close"
                       className="block text-[11px] font-semibold text-[#475569]"
                     >
-                      Close Time (24h IST)
+                      Booking_End_Time (HH:mm)
                     </label>
                     <input
                       id="admin-window-close"
@@ -447,7 +299,7 @@ export function SecretarySheetPreview() {
                 </div>
               </div>
 
-              {/* 4. OPD Start Time & Patients Per Hour */}
+              {/* 4. OPD_Start_Time & Patients_Per_Hour */}
               <div>
                 <span className="block text-xs font-bold text-[#0F172A]">
                   4. OPD Start Time &amp; Patients Per Hour
@@ -458,7 +310,7 @@ export function SecretarySheetPreview() {
                       htmlFor="admin-opd-start"
                       className="block text-[11px] font-semibold text-[#475569]"
                     >
-                      OPD Start Time (IST)
+                      OPD_Start_Time (HH:mm)
                     </label>
                     <input
                       id="admin-opd-start"
@@ -478,13 +330,13 @@ export function SecretarySheetPreview() {
                       htmlFor="admin-patients-per-hour"
                       className="block text-[11px] font-semibold text-[#475569]"
                     >
-                      Patients / Hour
+                      Patients_Per_Hour
                     </label>
                     <input
                       id="admin-patients-per-hour"
                       type="number"
                       min={1}
-                      max={30}
+                      max={60}
                       value={draft.patientsPerHour}
                       onChange={(e) =>
                         setDraft((prev) => ({
@@ -531,7 +383,7 @@ export function SecretarySheetPreview() {
                 )}
               </button>
 
-              {/* 6. Close Panel Button at the Bottom of the Modal */}
+              {/* 6. Close Panel Button */}
               <div className="border-t border-[#F1F5F9] pt-2">
                 <button
                   type="button"

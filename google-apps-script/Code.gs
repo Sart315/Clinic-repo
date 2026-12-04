@@ -1,542 +1,401 @@
 /**
  * ============================================================================
- * GOOGLE APPS SCRIPT — AUTOMATIC DAILY SHEET TAB & LIVE ANTI-COLLISION ENGINE
- * File: google-apps-script/Code.gs
+ * GOOGLE APPS SCRIPT — AUTOMATIC DAILY CLINIC OPD TOKEN & QUEUE ENGINE
  * ============================================================================
+ * Web App URL:
+ * https://script.google.com/macros/s/AKfycbwoJABLcQI_Et28C-MDAGRAv6K62AmCgfBesRIFRUzTL_33tSVDMy7zSQssO6Bbmxco/exec
  *
- * KEY FEATURES:
- * 1. AUTOMATIC DAILY SHEET TAB: Every new day in IST (Asia/Kolkata), automatically
- *    creates a separate Google Sheet tab named after today's date (e.g. "2026-12-04")
- *    starting cleanly from Token #1.
- * 2. LIVE MANUAL ENTRY RECHECK: If the secretary manually types a walk-in patient
- *    or token number directly into today's sheet tab, the script scans all of today's
- *    rows and assigns the next available token (`Math.max(highestTokenNo, totalTodayRows) + 1`)
- *    and recalculates the live Expected Appointment Time.
- * 3. EDITABLE BOOKING WINDOW: Supports any booking window set from the website's
- *    Admin Edit panel (including daytime, evening, or cross-midnight windows).
+ * Features:
+ * 1. Google Sheets is the ONLY source of truth (never resets to Token 1 mid-day).
+ * 2. Automatic daily sheet tab creation (YYYY-MM-DD), 7-day history cleanup,
+ *    and Weekly_Recap update when the first booking of the day arrives.
+ * 3. GET ?t=... returns:
+ *    {
+ *      nextToken, bookedCount, dailyLimit, remainingSlots,
+ *      expectedTime, withinWindow, isBookingOpen,
+ *      settings: {
+ *        Booking_Start_Time, Booking_End_Time, OPD_Start_Time,
+ *        Daily_Limit, Patients_Per_Hour, Booking_Status
+ *      },
+ *      appointments
+ *    }
+ * 4. POST { name, phone, problem } books the next token using LockService
+ *    and returns { token, expectedTime }.
+ * 5. POST { action: "updateSettings", email: "shivathakur007551@gmail.com",
+ *    Booking_Start_Time, Booking_End_Time, OPD_Start_Time, Daily_Limit,
+ *    Patients_Per_Hour, Booking_Status } updates Settings in 24h HH:mm format
+ *    while preserving same-day bookedCount and nextToken continuity.
+ * ============================================================================
  */
 
-var IST_TIMEZONE = 'Asia/Kolkata';
+var TIMEZONE = 'Asia/Kolkata';
+var ADMIN_EMAIL = 'shivathakur007551@gmail.com';
+var SETTINGS_SHEET = 'Settings';
+var WEEKLY_RECAP_SHEET = 'Weekly_Recap';
 
-var DEFAULT_SETTINGS = {
-  Daily_Limit: 80,
-  OPD_Start_Time: '09:30',
-  Patients_Per_Hour: 8,
-  Booking_Status: 'OPEN',
-  Booking_Open_Time: '07:00',
-  Booking_Close_Time: '09:00'
-};
-
-/**
- * Handles GET requests: ?action=getState
- * Automatically ensures today's separate sheet tab (YYYY-MM-DD) exists and returns
- * live settings, today's appointments, highestTokenNo, totalTodayRows, and nextTokenNo.
- */
-function doGet(e) {
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var state = buildLiveClinicState(ss);
-    return jsonResponse({
-      ok: true,
-      dateIST: state.todayIST,
-      dailySheetName: state.dailySheetName,
-      timeIST: state.nowTimeIST,
-      settings: state.settings,
-      appointments: state.appointments,
-      totalTodayRows: state.totalTodayRows,
-      highestTokenNo: state.highestTokenNo,
-      nextTokenNo: state.nextTokenNo
-    });
-  } catch (err) {
-    return jsonResponse({
-      ok: false,
-      error: err && err.message ? String(err.message) : 'Failed to load sheet state.'
-    });
-  }
+function getTodayIST() {
+  return Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
 }
 
-/**
- * Handles POST requests:
- * - action: "bookAppointment" (Live recheck + LockService concurrency lock + writes to today's sheet tab)
- * - action: "updateSettings"  (Updates Settings tab immediately from the Admin Edit panel)
- */
-function doPost(e) {
-  var lock = LockService.getScriptLock();
-  try {
-    lock.waitLock(15000);
-  } catch (lockErr) {
-    return jsonResponse({
-      ok: false,
-      error: 'Server is busy assigning another token. Please tap Confirm again in 2 seconds.'
-    });
-  }
-
-  try {
-    var rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
-    var payload = JSON.parse(rawBody);
-    var action = String(payload.action || '');
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-
-    if (action === 'bookAppointment') {
-      return handleBookAppointment(ss, payload);
-    }
-
-    if (action === 'updateSettings') {
-      return handleUpdateSettings(ss, payload);
-    }
-
-    return jsonResponse({ ok: false, error: 'Unsupported action: ' + action });
-  } catch (err) {
-    return jsonResponse({
-      ok: false,
-      error: err && err.message ? String(err.message) : 'Unexpected server error.'
-    });
-  } finally {
-    lock.releaseLock();
-  }
+function getCurrentTimeHHmmIST() {
+  return Utilities.formatDate(new Date(), TIMEZONE, 'HH:mm');
 }
 
-/**
- * Live Recheck + Smart Next-Token Booking Handler (Writes to Today's Automatic Sheet Tab)
- */
-function handleBookAppointment(ss, payload) {
-  var state = buildLiveClinicState(ss);
-  var settings = state.settings;
-
-  // Respect any updated booking window passed from the website's Admin Edit panel
-  if (payload.currentSettings) {
-    if (payload.currentSettings.bookingOpenTime) {
-      settings.bookingOpenTime = formatSheetTimeCell(
-        payload.currentSettings.bookingOpenTime,
-        settings.bookingOpenTime
-      );
-    }
-    if (payload.currentSettings.bookingCloseTime) {
-      settings.bookingCloseTime = formatSheetTimeCell(
-        payload.currentSettings.bookingCloseTime,
-        settings.bookingCloseTime
-      );
-    }
-    if (payload.currentSettings.opdStartTime) {
-      settings.opdStartTime = formatSheetTimeCell(
-        payload.currentSettings.opdStartTime,
-        settings.opdStartTime
-      );
-    }
-    if (payload.currentSettings.patientsPerHour) {
-      settings.patientsPerHour = Math.max(
-        1,
-        parseInt(payload.currentSettings.patientsPerHour, 10) || settings.patientsPerHour
-      );
-    }
-    if (payload.currentSettings.dailyLimit) {
-      settings.dailyLimit = Math.max(
-        1,
-        parseInt(payload.currentSettings.dailyLimit, 10) || settings.dailyLimit
-      );
-    }
+function normalizeHHmm(val, fallback) {
+  if (val === null || val === undefined || val === '') return fallback;
+  if (Object.prototype.toString.call(val) === '[object Date]') {
+    return Utilities.formatDate(val, TIMEZONE, 'HH:mm');
   }
-
-  // 1. Check manual Stop / Resume Booking toggle
-  if (settings.bookingStatus !== 'OPEN') {
-    return jsonResponse({
-      ok: false,
-      code: 'BOOKING_PAUSED',
-      error: 'OPD booking is currently paused by the clinic.'
-    });
+  var str = String(val).trim();
+  var m = str.match(/^(\d{1,2}):(\d{2})/);
+  if (m) {
+    var h = Math.max(0, Math.min(23, parseInt(m[1], 10)));
+    var min = Math.max(0, Math.min(59, parseInt(m[2], 10)));
+    return (h < 10 ? '0' + h : '' + h) + ':' + (min < 10 ? '0' + min : '' + min);
   }
-
-  // 2. Check IST booking window (supports daytime, evening, and cross-midnight windows)
-  var nowMins = parseHHMMToMinutes(state.nowTimeIST, 0);
-  var openMins = parseHHMMToMinutes(settings.bookingOpenTime || '07:00', 7 * 60);
-  var closeMins = parseHHMMToMinutes(settings.bookingCloseTime || '09:00', 9 * 60);
-
-  var isWindowOpen = false;
-  if (openMins === closeMins) {
-    isWindowOpen = true;
-  } else if (openMins < closeMins) {
-    isWindowOpen = nowMins >= openMins && nowMins < closeMins;
-  } else {
-    // Cross-midnight window (e.g. 21:00 to 09:00)
-    isWindowOpen = nowMins >= openMins || nowMins < closeMins;
-  }
-
-  if (!isWindowOpen) {
-    return jsonResponse({
-      ok: false,
-      code: 'OUTSIDE_BOOKING_WINDOW',
-      error:
-        'Booking window is ' +
-        formatMinutesTo12h(openMins) +
-        ' – ' +
-        formatMinutesTo12h(closeMins) +
-        ' IST.'
-    });
-  }
-
-  // 3. Enforce Everyday Patient Limit against live totalTodayRows
-  if (state.totalTodayRows >= settings.dailyLimit) {
-    return jsonResponse({
-      ok: false,
-      code: 'DAILY_LIMIT_FULL',
-      error: 'Daily patient limit (' + settings.dailyLimit + ') reached for today.'
-    });
-  }
-
-  // 4. Validate & sanitize patient inputs
-  var patientName = sanitizeSheetCell(payload.patientName, 80);
-  var mobile = normalizeIndianMobile(payload.mobile);
-  var problem = sanitizeSheetCell(payload.problem || payload.selectedSymptom, 140);
-
-  if (!patientName || patientName.replace(/^'+/, '').length < 2) {
-    return jsonResponse({ ok: false, error: 'Please enter a valid patient full name.' });
-  }
-  if (!/^[6-9]\d{9}$/.test(mobile)) {
-    return jsonResponse({ ok: false, error: 'Please enter a valid 10-digit Indian mobile number.' });
-  }
-  if (!problem) {
-    return jsonResponse({ ok: false, error: 'Please select a symptom or health problem.' });
-  }
-
-  // 5. Check duplicate 10-digit mobile number in today's sheet tab
-  for (var i = 0; i < state.appointments.length; i++) {
-    if (normalizeIndianMobile(state.appointments[i].mobile) === mobile) {
-      return jsonResponse({
-        ok: false,
-        code: 'DUPLICATE_MOBILE',
-        error: 'Mobile +91 ' + mobile + ' already has an active token for today (' + state.todayIST + ').'
-      });
-    }
-  }
-
-  // 6. Smart Next-Token Assignment: starts at Token #1 on empty sheet, or next after any manual sheet entry
-  var assignedToken = Math.max(state.highestTokenNo, state.totalTodayRows) + 1;
-  var expectedTime = calculateExpectedTimeIST(
-    settings.opdStartTime,
-    assignedToken,
-    settings.patientsPerHour
-  );
-
-  var timestampISO = Utilities.formatDate(new Date(), IST_TIMEZONE, "yyyy-MM-dd'T'HH:mm:ss'+05:30'");
-  var recordId = 'apt-' + state.todayIST + '-' + assignedToken + '-' + new Date().getTime();
-
-  var rowValues = [
-    state.todayIST,
-    assignedToken,
-    patientName,
-    "'" + mobile,
-    problem,
-    expectedTime,
-    'Waiting',
-    timestampISO,
-    recordId
-  ];
-
-  // Write to Today's Automatic Separate Daily Sheet Tab (e.g. "2026-12-04")
-  var dailySheet = ensureDailyAppointmentsSheet(ss, state.todayIST);
-  dailySheet.appendRow(rowValues);
-
-  var createdRecord = {
-    id: recordId,
-    date: state.todayIST,
-    tokenNo: assignedToken,
-    patientName: patientName.replace(/^'+/, ''),
-    mobile: mobile,
-    problem: problem.replace(/^'+/, ''),
-    expectedTime: expectedTime,
-    status: 'Waiting',
-    createdAt: timestampISO
-  };
-
-  var updatedState = buildLiveClinicState(ss);
-  return jsonResponse({
-    ok: true,
-    dailySheetName: updatedState.dailySheetName,
-    tokenNo: assignedToken,
-    expectedTime: expectedTime,
-    appointment: createdRecord,
-    settings: updatedState.settings,
-    appointments: updatedState.appointments,
-    totalTodayRows: updatedState.totalTodayRows,
-    highestTokenNo: updatedState.highestTokenNo,
-    nextTokenNo: updatedState.nextTokenNo
-  });
+  return fallback;
 }
 
-/**
- * Admin Settings Update Handler
- * Saves updated booking window times, patient limit, OPD start time, and booking status
- * to the Settings tab using text-prefixed time strings so Google Sheets never mangles times.
- */
-function handleUpdateSettings(ss, payload) {
-  var incoming = payload.settings || {};
-  var dailyLimit = Math.max(1, Math.min(500, parseInt(incoming.dailyLimit, 10) || 80));
-  var opdStartTime = formatSheetTimeCell(incoming.opdStartTime, '09:30');
-  var patientsPerHour = Math.max(1, Math.min(30, parseInt(incoming.patientsPerHour, 10) || 8));
-  var bookingStatus =
-    incoming.bookingStatus === 'PAUSED'
-      ? 'PAUSED'
-      : incoming.bookingStatus === 'CLOSED'
-        ? 'CLOSED'
-        : 'OPEN';
-  var bookingOpenTime = formatSheetTimeCell(incoming.bookingOpenTime, '07:00');
-  var bookingCloseTime = formatSheetTimeCell(incoming.bookingCloseTime, '09:00');
-
-  var settingsSheet = ensureSettingsSheet(ss);
-  settingsSheet.clearContents();
-  settingsSheet.getRange('A:B').setNumberFormat('@');
-  settingsSheet.appendRow(['Key', 'Value']);
-  settingsSheet.appendRow(['Daily_Limit', String(dailyLimit)]);
-  settingsSheet.appendRow(['OPD_Start_Time', "'" + opdStartTime]);
-  settingsSheet.appendRow(['Patients_Per_Hour', String(patientsPerHour)]);
-  settingsSheet.appendRow(['Booking_Status', bookingStatus]);
-  settingsSheet.appendRow(['Booking_Open_Time', "'" + bookingOpenTime]);
-  settingsSheet.appendRow(['Booking_Close_Time', "'" + bookingCloseTime]);
-
-  var updatedState = buildLiveClinicState(ss);
-  return jsonResponse({
-    ok: true,
-    dailySheetName: updatedState.dailySheetName,
-    settings: updatedState.settings,
-    appointments: updatedState.appointments,
-    totalTodayRows: updatedState.totalTodayRows,
-    highestTokenNo: updatedState.highestTokenNo,
-    nextTokenNo: updatedState.nextTokenNo
-  });
+function timeToMinutes(hhmm) {
+  var parts = normalizeHHmm(hhmm, '00:00').split(':');
+  return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
 }
 
-/**
- * Automatically creates today's dedicated daily sheet tab (named YYYY-MM-DD in Asia/Kolkata)
- * and scans all rows (including manual walk-in entries typed directly by the secretary)
- * so website tokens and expected times always stay 100% synced with the Google Sheet.
- */
-function buildLiveClinicState(ss) {
-  var now = new Date();
-  var todayIST = Utilities.formatDate(now, IST_TIMEZONE, 'yyyy-MM-dd');
-  var nowTimeIST = Utilities.formatDate(now, IST_TIMEZONE, 'HH:mm');
-
-  var settingsSheet = ensureSettingsSheet(ss);
-  var settingsRows = settingsSheet.getDataRange().getValues();
-  var rawMap = {};
-
-  for (var r = 1; r < settingsRows.length; r++) {
-    var key = String(settingsRows[r][0] || '').trim();
-    var val = settingsRows[r][1];
-    if (key) {
-      rawMap[key] = val;
-    }
+function isTimeWithinWindow(nowHHmm, startHHmm, endHHmm) {
+  var nowMin = timeToMinutes(nowHHmm);
+  var startMin = timeToMinutes(startHHmm);
+  var endMin = timeToMinutes(endHHmm);
+  if (startMin === endMin) return true;
+  if (startMin < endMin) {
+    return nowMin >= startMin && nowMin < endMin;
   }
+  // Cross-midnight window (e.g., 21:00 to 09:00)
+  return nowMin >= startMin || nowMin < endMin;
+}
 
-  var settings = {
-    dailyLimit: Math.max(1, parseInt(rawMap.Daily_Limit, 10) || DEFAULT_SETTINGS.Daily_Limit),
-    opdStartTime: formatSheetTimeCell(rawMap.OPD_Start_Time, DEFAULT_SETTINGS.OPD_Start_Time),
-    patientsPerHour: Math.max(
-      1,
-      parseInt(rawMap.Patients_Per_Hour, 10) || DEFAULT_SETTINGS.Patients_Per_Hour
-    ),
-    bookingStatus:
-      String(rawMap.Booking_Status || 'OPEN').toUpperCase() === 'PAUSED'
-        ? 'PAUSED'
-        : String(rawMap.Booking_Status || 'OPEN').toUpperCase() === 'CLOSED'
-          ? 'CLOSED'
-          : 'OPEN',
-    bookingOpenTime: formatSheetTimeCell(
-      rawMap.Booking_Open_Time,
-      DEFAULT_SETTINGS.Booking_Open_Time
-    ),
-    bookingCloseTime: formatSheetTimeCell(
-      rawMap.Booking_Close_Time,
-      DEFAULT_SETTINGS.Booking_Close_Time
-    )
-  };
-
-  // Automatically create today's separate Google Sheet tab (e.g. "2026-12-04") if it doesn't exist
-  var dailySheet = ensureDailyAppointmentsSheet(ss, todayIST);
-  var rows = dailySheet.getDataRange().getValues();
-  var todayAppointments = [];
-  var highestTokenNo = 0;
-  var totalTodayRows = 0;
-  var takenTokens = {};
-
-  // Row 0 is header: [Date, Token_No, Patient_Name, Mobile, Problem, Expected_Time, Status, Timestamp, ID]
-  for (var i = 1; i < rows.length; i++) {
-    var row = rows[i];
-    var rawDate = row[0];
-    var rawToken = row[1];
-    var rawName = String(row[2] || '').trim();
-    var rawMobile = String(row[3] || '').trim();
-    var rawProblem = String(row[4] || '').trim();
-    var rawExpected = String(row[5] || '').trim();
-    var rawStatus = String(row[6] || 'Waiting').trim();
-    var rawCreatedAt = String(row[7] || '').trim();
-    var rawId = String(row[8] || '').trim();
-
-    // Ignore completely blank rows
-    if (!rawDate && !rawToken && !rawName && !rawMobile && !rawProblem) {
-      continue;
-    }
-
-    totalTodayRows++;
-
-    var parsedToken = parseInt(String(rawToken).replace(/\D/g, ''), 10);
-    var effectiveTokenNo = !isNaN(parsedToken) && parsedToken > 0 ? parsedToken : totalTodayRows;
-
-    while (takenTokens[effectiveTokenNo]) {
-      effectiveTokenNo++;
-    }
-    takenTokens[effectiveTokenNo] = true;
-
-    if (effectiveTokenNo > highestTokenNo) {
-      highestTokenNo = effectiveTokenNo;
-    }
-
-    var computedExpected = calculateExpectedTimeIST(
-      settings.opdStartTime,
-      effectiveTokenNo,
-      settings.patientsPerHour
-    );
-
-    todayAppointments.push({
-      id: rawId || 'sheet-' + todayIST + '-row-' + (i + 1),
-      date: todayIST,
-      tokenNo: effectiveTokenNo,
-      patientName: (rawName || 'Walk-in Patient #' + effectiveTokenNo).replace(/^'+/, ''),
-      mobile: normalizeIndianMobile(rawMobile),
-      problem: (rawProblem || 'Walk-in / Manual Sheet Entry').replace(/^'+/, ''),
-      expectedTime: computedExpected || rawExpected,
-      status: normalizeStatus(rawStatus),
-      createdAt: rawCreatedAt || todayIST
-    });
-  }
-
-  var nextTokenNo = Math.max(highestTokenNo, totalTodayRows) + 1;
-
-  return {
-    todayIST: todayIST,
-    dailySheetName: todayIST,
-    nowTimeIST: nowTimeIST,
-    settings: settings,
-    appointments: todayAppointments,
-    totalTodayRows: totalTodayRows,
-    highestTokenNo: highestTokenNo,
-    nextTokenNo: nextTokenNo
-  };
+function calculateExpectedTimeIST(opdStartHHmm, tokenNumber, patientsPerHour) {
+  var startMin = timeToMinutes(normalizeHHmm(opdStartHHmm, '09:30'));
+  var pph = Math.max(1, parseInt(patientsPerHour, 10) || 8);
+  var offsetMinutes = Math.round(((Math.max(1, tokenNumber) - 1) * 60) / pph);
+  var totalMin = (startMin + offsetMinutes) % (24 * 60);
+  var h24 = Math.floor(totalMin / 60);
+  var min = totalMin % 60;
+  var period = h24 >= 12 ? 'PM' : 'AM';
+  var h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  var hStr = h12 < 10 ? '0' + h12 : '' + h12;
+  var mStr = min < 10 ? '0' + min : '' + min;
+  return hStr + ':' + mStr + ' ' + period + ' IST';
 }
 
 function ensureSettingsSheet(ss) {
-  var sheet = ss.getSheetByName('Settings');
+  var sheet = ss.getSheetByName(SETTINGS_SHEET);
   if (!sheet) {
-    sheet = ss.insertSheet('Settings');
-    sheet.getRange('A:B').setNumberFormat('@');
+    sheet = ss.insertSheet(SETTINGS_SHEET);
     sheet.appendRow(['Key', 'Value']);
-    sheet.appendRow(['Daily_Limit', String(DEFAULT_SETTINGS.Daily_Limit)]);
-    sheet.appendRow(['OPD_Start_Time', "'" + DEFAULT_SETTINGS.OPD_Start_Time]);
-    sheet.appendRow(['Patients_Per_Hour', String(DEFAULT_SETTINGS.Patients_Per_Hour)]);
-    sheet.appendRow(['Booking_Status', DEFAULT_SETTINGS.Booking_Status]);
-    sheet.appendRow(['Booking_Open_Time', "'" + DEFAULT_SETTINGS.Booking_Open_Time]);
-    sheet.appendRow(['Booking_Close_Time', "'" + DEFAULT_SETTINGS.Booking_Close_Time]);
+    sheet.appendRow(['Booking_Start_Time', '07:00']);
+    sheet.appendRow(['Booking_End_Time', '09:00']);
+    sheet.appendRow(['OPD_Start_Time', '09:30']);
+    sheet.appendRow(['Daily_Limit', 80]);
+    sheet.appendRow(['Patients_Per_Hour', 8]);
+    sheet.appendRow(['Booking_Status', 'OPEN']);
   }
   return sheet;
+}
+
+function readSettingsFromSheet(ss) {
+  var sheet = ensureSettingsSheet(ss);
+  var rows = sheet.getDataRange().getValues();
+  var map = {};
+  for (var i = 1; i < rows.length; i++) {
+    var k = String(rows[i][0] || '').trim();
+    if (k) map[k] = rows[i][1];
+  }
+  var bookingStatusRaw = String(map['Booking_Status'] || map['bookingStatus'] || 'OPEN')
+    .trim()
+    .toUpperCase();
+  var bookingStatus = bookingStatusRaw === 'CLOSED' ? 'CLOSED' : 'OPEN';
+
+  return {
+    Booking_Start_Time: normalizeHHmm(map['Booking_Start_Time'] || map['bookingOpenTime'], '07:00'),
+    Booking_End_Time: normalizeHHmm(map['Booking_End_Time'] || map['bookingCloseTime'], '09:00'),
+    OPD_Start_Time: normalizeHHmm(map['OPD_Start_Time'] || map['opdStartTime'], '09:30'),
+    Daily_Limit: Math.max(1, Math.min(300, parseInt(map['Daily_Limit'] || map['dailyLimit'], 10) || 80)),
+    Patients_Per_Hour: Math.max(1, Math.min(60, parseInt(map['Patients_Per_Hour'] || map['patientsPerHour'], 10) || 8)),
+    Booking_Status: bookingStatus,
+  };
+}
+
+function writeSettingsToSheet(ss, payload) {
+  var current = readSettingsFromSheet(ss);
+  var next = {
+    Booking_Start_Time: normalizeHHmm(payload.Booking_Start_Time, current.Booking_Start_Time),
+    Booking_End_Time: normalizeHHmm(payload.Booking_End_Time, current.Booking_End_Time),
+    OPD_Start_Time: normalizeHHmm(payload.OPD_Start_Time, current.OPD_Start_Time),
+    Daily_Limit: Math.max(1, Math.min(300, parseInt(payload.Daily_Limit, 10) || current.Daily_Limit)),
+    Patients_Per_Hour: Math.max(1, Math.min(60, parseInt(payload.Patients_Per_Hour, 10) || current.Patients_Per_Hour)),
+    Booking_Status:
+      String(payload.Booking_Status || current.Booking_Status).trim().toUpperCase() === 'CLOSED'
+        ? 'CLOSED'
+        : 'OPEN',
+  };
+
+  var sheet = ensureSettingsSheet(ss);
+  sheet.clearContents();
+  sheet.getRange(1, 1, 7, 2).setValues([
+    ['Key', 'Value'],
+    ['Booking_Start_Time', "'" + next.Booking_Start_Time],
+    ['Booking_End_Time', "'" + next.Booking_End_Time],
+    ['OPD_Start_Time', "'" + next.OPD_Start_Time],
+    ['Daily_Limit', next.Daily_Limit],
+    ['Patients_Per_Hour', next.Patients_Per_Hour],
+    ['Booking_Status', next.Booking_Status],
+  ]);
+  return next;
 }
 
 /**
- * Automatically creates a separate sheet tab for each day's IST date (e.g. "2026-12-04").
+ * Automatic 7-day history cleanup and Weekly Recap update when a new daily sheet is created.
  */
-function ensureDailyAppointmentsSheet(ss, dateIST) {
-  var sheetName = String(dateIST || Utilities.formatDate(new Date(), IST_TIMEZONE, 'yyyy-MM-dd'));
-  var sheet = ss.getSheetByName(sheetName);
+function runAutomaticDailyMaintenance(ss, todayIST) {
+  var allSheets = ss.getSheets();
+  var cutoffMs = new Date().getTime() - 7 * 24 * 60 * 60 * 1000;
+  var recapRows = [['Date', 'Total_Bookings']];
+
+  for (var i = 0; i < allSheets.length; i++) {
+    var sh = allSheets[i];
+    var name = sh.getName();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(name)) {
+      var parts = name.split('-');
+      var sheetDate = new Date(
+        parseInt(parts[0], 10),
+        parseInt(parts[1], 10) - 1,
+        parseInt(parts[2], 10)
+      );
+      if (sheetDate.getTime() < cutoffMs && name !== todayIST && allSheets.length > 2) {
+        ss.deleteSheet(sh);
+      } else {
+        var lastRow = sh.getLastRow();
+        var count = Math.max(0, lastRow - 1);
+        recapRows.push([name, count]);
+      }
+    }
+  }
+
+  var recapSheet = ss.getSheetByName(WEEKLY_RECAP_SHEET);
+  if (!recapSheet) {
+    recapSheet = ss.insertSheet(WEEKLY_RECAP_SHEET);
+  }
+  recapSheet.clearContents();
+  recapSheet.getRange(1, 1, recapRows.length, 2).setValues(recapRows);
+}
+
+function readTodayQueue(ss, todayIST, settings) {
+  var sheet = ss.getSheetByName(todayIST);
   if (!sheet) {
-    sheet = ss.insertSheet(sheetName, 0);
-    sheet.appendRow([
-      'Date',
-      'Token_No',
-      'Patient_Name',
-      'Mobile',
-      'Problem',
-      'Expected_Time',
-      'Status',
-      'Timestamp',
-      'ID'
-    ]);
-    sheet.getRange('A1:I1').setFontWeight('bold');
-    sheet.setFrozenRows(1);
+    return {
+      bookedCount: 0,
+      highestToken: 0,
+      nextToken: 1,
+      appointments: [],
+    };
   }
-  return sheet;
-}
 
-function formatSheetTimeCell(cellValue, fallbackHHMM) {
-  if (cellValue === null || cellValue === undefined || cellValue === '') return fallbackHHMM;
-  if (Object.prototype.toString.call(cellValue) === '[object Date]' && !isNaN(cellValue.getTime())) {
-    return Utilities.formatDate(cellValue, IST_TIMEZONE, 'HH:mm');
+  var rows = sheet.getDataRange().getValues();
+  var bookedCount = 0;
+  var highestToken = 0;
+  var appointments = [];
+
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    var nonEmpty = false;
+    for (var c = 0; c < row.length; c++) {
+      if (String(row[c] || '').trim() !== '') {
+        nonEmpty = true;
+        break;
+      }
+    }
+    if (!nonEmpty) continue;
+
+    bookedCount++;
+    var parsedToken = parseInt(String(row[0] || '').replace(/[^0-9]/g, ''), 10);
+    var tokenNo = !isNaN(parsedToken) && parsedToken > 0 ? parsedToken : bookedCount;
+    if (tokenNo > highestToken) highestToken = tokenNo;
+
+    var name = String(row[1] || 'Patient').trim();
+    var phone = String(row[2] || '').trim();
+    var problem = String(row[3] || 'General Consultation').trim();
+    var expectedTime = calculateExpectedTimeIST(
+      settings.OPD_Start_Time,
+      tokenNo,
+      settings.Patients_Per_Hour
+    );
+
+    appointments.push({
+      id: 'apt-' + todayIST + '-' + tokenNo,
+      date: todayIST,
+      tokenNo: tokenNo,
+      patientName: name,
+      mobile: phone,
+      problem: problem,
+      expectedTime: expectedTime,
+      status: String(row[5] || 'Waiting').trim(),
+      createdAt: String(row[6] || ''),
+    });
   }
-  var str = String(cellValue).replace(/^'+/, '').trim();
-  var match = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(str);
-  if (match) {
-    return ('0' + parseInt(match[1], 10)).slice(-2) + ':' + match[2];
-  }
-  return fallbackHHMM;
+
+  var nextToken = Math.max(highestToken, bookedCount) + 1;
+  return {
+    bookedCount: bookedCount,
+    highestToken: highestToken,
+    nextToken: nextToken,
+    appointments: appointments,
+  };
 }
 
-function sanitizeSheetCell(raw, maxLen) {
-  if (raw === null || raw === undefined) return '';
-  var cleaned = String(raw)
-    .replace(/<[^>]*>/g, '')
-    .replace(/[\u0000-\u001F\u007F]/g, ' ')
-    .replace(/[<>]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (maxLen && cleaned.length > maxLen) {
-    cleaned = cleaned.slice(0, maxLen).trim();
-  }
-  var unquoted = cleaned.replace(/^'+/, '').trim();
-  if (/^[=+\-@\t\r]/.test(cleaned) || /^[=+\-@\t\r]/.test(unquoted)) {
-    cleaned = "'" + unquoted;
-  }
-  return cleaned;
-}
+function buildStatePayload(ss) {
+  var todayIST = getTodayIST();
+  var nowHHmm = getCurrentTimeHHmmIST();
+  var settings = readSettingsFromSheet(ss);
+  var queue = readTodayQueue(ss, todayIST, settings);
 
-function normalizeIndianMobile(raw) {
-  var digits = String(raw || '').replace(/\D/g, '');
-  if (digits.length === 12 && digits.indexOf('91') === 0) {
-    return digits.slice(2);
-  }
-  return digits.slice(0, 10);
-}
+  var dailyLimit = settings.Daily_Limit;
+  var bookedCount = queue.bookedCount;
+  var nextToken = queue.nextToken;
+  var remainingSlots = Math.max(0, dailyLimit - bookedCount);
+  var expectedTime = calculateExpectedTimeIST(
+    settings.OPD_Start_Time,
+    nextToken,
+    settings.Patients_Per_Hour
+  );
+  var withinWindow = isTimeWithinWindow(
+    nowHHmm,
+    settings.Booking_Start_Time,
+    settings.Booking_End_Time
+  );
+  var isBookingOpen =
+    settings.Booking_Status === 'OPEN' && withinWindow && remainingSlots > 0;
 
-function normalizeStatus(raw) {
-  var s = String(raw || '').trim().toLowerCase();
-  if (s === 'in consultation' || s === 'consulting') return 'In Consultation';
-  if (s === 'completed' || s === 'done') return 'Completed';
-  if (s === 'no-show' || s === 'noshow' || s === 'absent') return 'No-Show';
-  return 'Waiting';
-}
-
-function parseHHMMToMinutes(time24, fallback) {
-  var clean = formatSheetTimeCell(time24, '');
-  var match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(clean);
-  if (!match) return fallback;
-  return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
-}
-
-function formatMinutesTo12h(totalMinutes) {
-  var wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
-  var hours24 = Math.floor(wrapped / 60);
-  var mins = wrapped % 60;
-  var period = hours24 >= 12 ? 'PM' : 'AM';
-  var hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
-  return ('0' + hours12).slice(-2) + ':' + ('0' + mins).slice(-2) + ' ' + period;
-}
-
-function calculateExpectedTimeIST(opdStartTime, tokenNumber, patientsPerHour) {
-  var safeToken = Math.max(1, Math.floor(Number(tokenNumber) || 1));
-  var safePace = Math.max(1, Math.min(30, Number(patientsPerHour) || 8));
-  var startMinutes = parseHHMMToMinutes(opdStartTime, 9 * 60 + 30);
-  var offsetMinutes = (safeToken - 1) * (60 / safePace);
-  return formatMinutesTo12h(startMinutes + offsetMinutes) + ' IST';
+  return {
+    status: 'ok',
+    date: todayIST,
+    nextToken: nextToken,
+    bookedCount: bookedCount,
+    dailyLimit: dailyLimit,
+    remainingSlots: remainingSlots,
+    expectedTime: expectedTime,
+    withinWindow: withinWindow,
+    isBookingOpen: isBookingOpen,
+    settings: settings,
+    appointments: queue.appointments,
+  };
 }
 
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+function doGet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  return jsonResponse(buildStatePayload(ss));
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+
+    // 1. Admin Settings Update (Same-Day Continuity: Never resets bookedCount or nextToken)
+    if (body.action === 'updateSettings') {
+      if (
+        body.email &&
+        String(body.email).trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase()
+      ) {
+        return jsonResponse({ error: 'Unauthorized admin email.' });
+      }
+      writeSettingsToSheet(ss, body);
+      return jsonResponse(buildStatePayload(ss));
+    }
+
+    // 2. Patient Booking ({ name, phone, problem })
+    var todayIST = getTodayIST();
+    var nowHHmm = getCurrentTimeHHmmIST();
+    var settings = readSettingsFromSheet(ss);
+    var queue = readTodayQueue(ss, todayIST, settings);
+
+    var withinWindow = isTimeWithinWindow(
+      nowHHmm,
+      settings.Booking_Start_Time,
+      settings.Booking_End_Time
+    );
+    var remainingSlots = Math.max(0, settings.Daily_Limit - queue.bookedCount);
+    var isBookingOpen =
+      settings.Booking_Status === 'OPEN' && withinWindow && remainingSlots > 0;
+
+    if (!isBookingOpen) {
+      return jsonResponse({
+        error:
+          settings.Booking_Status !== 'OPEN'
+            ? 'Booking is currently closed by the admin.'
+            : remainingSlots <= 0
+              ? 'Daily token limit reached for today.'
+              : 'Booking window is currently closed.',
+      });
+    }
+
+    var name = String(body.name || '').trim();
+    var phone = String(body.phone || '').replace(/[^0-9]/g, '').slice(-10);
+    var problem = String(body.problem || 'General Consultation').trim();
+
+    if (!name || phone.length !== 10 || !problem) {
+      return jsonResponse({ error: 'Please provide valid name, 10-digit phone, and problem.' });
+    }
+
+    // Automatic sheet creation, 7-day cleanup, and Weekly Recap on first booking of the day
+    var sheet = ss.getSheetByName(todayIST);
+    if (!sheet) {
+      sheet = ss.insertSheet(todayIST);
+      sheet.appendRow([
+        'Token',
+        'Name',
+        'Phone',
+        'Problem',
+        'Expected_Time',
+        'Status',
+        'Timestamp',
+      ]);
+      runAutomaticDailyMaintenance(ss, todayIST);
+    }
+
+    var assignedToken = queue.nextToken;
+    var expectedTime = calculateExpectedTimeIST(
+      settings.OPD_Start_Time,
+      assignedToken,
+      settings.Patients_Per_Hour
+    );
+
+    sheet.appendRow([
+      assignedToken,
+      name,
+      phone,
+      problem,
+      expectedTime,
+      'Waiting',
+      new Date().toISOString(),
+    ]);
+
+    runAutomaticDailyMaintenance(ss, todayIST);
+
+    var updatedState = buildStatePayload(ss);
+    updatedState.token = assignedToken;
+    updatedState.expectedTime = expectedTime;
+    return jsonResponse(updatedState);
+  } catch (err) {
+    return jsonResponse({ error: String(err && err.message ? err.message : err) });
+  } finally {
+    lock.releaseLock();
+  }
 }

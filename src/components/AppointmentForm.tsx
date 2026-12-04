@@ -19,6 +19,8 @@ import { normalizeIndianMobile, validateBookingInput } from '@/src/utils/clinicL
 export function AppointmentForm() {
   const {
     isHydrated,
+    isLoadingSheet,
+    isBookingOpen,
     bookingWindowEval,
     remainingSlots,
     isSubmittingBooking,
@@ -27,7 +29,6 @@ export function AppointmentForm() {
     language,
     preselectedProblem,
     setPreselectedProblem,
-    openAdminEditModal,
   } = useClinic();
 
   const isHi = language === 'hi';
@@ -42,7 +43,7 @@ export function AppointmentForm() {
   }>({});
 
   const activeProblem = selectedProblem || preselectedProblem;
-  const isLocked = !bookingWindowEval.canBook;
+  const isLocked = isLoadingSheet || !isBookingOpen;
   const detailedState = bookingWindowEval.detailedState;
   const openCountdownText = isHydrated ? bookingWindowEval.countdownToOpen.formattedEn : '--h --m --s';
   const closeCountdownText = isHydrated ? bookingWindowEval.countdownToClose.formattedEn : '--h --m --s';
@@ -209,16 +210,6 @@ export function AppointmentForm() {
                   </p>
                 </>
               )}
-              <button
-                type="button"
-                onClick={openAdminEditModal}
-                data-testid="banner-open-admin-edit-btn"
-                className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-[#2F4841] px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-opacity hover:opacity-95"
-              >
-                <span>
-                  {isHi ? 'बुकिंग समय बदलें (Admin Edit)' : 'Change Booking Time (Admin Edit)'}
-                </span>
-              </button>
             </div>
           </div>
         )}

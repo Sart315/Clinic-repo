@@ -24,11 +24,14 @@ import { useClinic } from '@/src/context/ClinicContext';
 export function DoctorHero3D() {
   const router = useRouter();
   const {
+    isLoadingSheet,
     language,
     remainingSlots,
+    dailyLimit,
     settings,
-    nextExpectedTime,
-    currentServingToken,
+    nextToken,
+    expectedTime,
+    isBookingOpen,
     effectiveBookingState,
   } = useClinic();
 
@@ -383,13 +386,17 @@ export function DoctorHero3D() {
               <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
                 <div>
                   <p className="text-[11px] font-semibold text-[#475569] uppercase">
-                    {isHi ? 'अभी चल रहा टोकन' : 'Currently Serving'}
+                    {isHi ? 'अगला उपलब्ध टोकन' : 'Next Available Token'}
                   </p>
                   <p
                     data-testid="hero-serving-token"
                     className="mt-0.5 font-display text-2xl font-extrabold tabular-nums text-[#1D4ED8]"
                   >
-                    Token #{currentServingToken}
+                    {isLoadingSheet || nextToken === null
+                      ? isHi
+                        ? 'लोड हो रहा है…'
+                        : 'Loading…'
+                      : `Token #${nextToken}`}
                   </p>
                 </div>
                 <div className="border-l border-[#E2E8F0] pl-3">
@@ -397,7 +404,7 @@ export function DoctorHero3D() {
                     {isHi ? 'अगला उपलब्ध समय' : 'Next Available Slot'}
                   </p>
                   <p className="mt-0.5 font-display text-base font-bold tabular-nums text-[#0F172A] sm:text-lg">
-                    {nextExpectedTime}
+                    {isLoadingSheet ? (isHi ? 'लोड हो रहा है…' : 'Loading…') : expectedTime}
                   </p>
                 </div>
               </div>
@@ -407,9 +414,13 @@ export function DoctorHero3D() {
               <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-3.5 w-3.5 text-[#2E5BFF]" aria-hidden="true" />
                 <span>
-                  {isHi
-                    ? `आज ${remainingSlots}/${settings.dailyLimit} टोकन उपलब्ध`
-                    : `${remainingSlots} of ${settings.dailyLimit} Tokens Available Today`}
+                  {isLoadingSheet
+                    ? isHi
+                      ? 'लाइव टोकन लोड हो रहे हैं…'
+                      : 'Loading live availability…'
+                    : isHi
+                      ? `आज ${remainingSlots}/${dailyLimit} टोकन उपलब्ध (${isBookingOpen ? 'खुला है' : 'बंद'})`
+                      : `${remainingSlots} of ${dailyLimit} Tokens Available Today`}
                 </span>
               </span>
               <Link

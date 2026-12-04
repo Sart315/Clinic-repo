@@ -18,6 +18,7 @@ import { useClinic } from '@/src/context/ClinicContext';
 export function Navbar() {
   const pathname = usePathname();
   const {
+    isLoadingSheet,
     language,
     toggleLanguage,
     nextTokenNumber,
@@ -87,7 +88,13 @@ export function Navbar() {
             >
               <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" aria-hidden="true" />
               <span>
-                {isHi ? `अगला लाइव टोकन #${nextTokenNumber}` : `Next Live Token #${nextTokenNumber}`}
+                {isLoadingSheet || nextTokenNumber === null
+                  ? isHi
+                    ? 'टोकन लोड हो रहा है…'
+                    : 'Loading Token…'
+                  : isHi
+                    ? `अगला लाइव टोकन #${nextTokenNumber}`
+                    : `Next Live Token #${nextTokenNumber}`}
               </span>
             </span>
           </div>

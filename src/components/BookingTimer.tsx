@@ -144,13 +144,16 @@ const INITIAL_CLOCK_PLACEHOLDER: ISTClockDisplay = {
 
 export function BookingTimer() {
   const {
+    isLoadingSheet,
     effectiveBookingState,
+    bookedCount,
+    dailyLimit,
     remainingSlots,
+    nextToken,
+    isBookingOpen,
+    withinWindow,
     settings,
-    appointments,
-    totalTodayRows,
     language,
-    currentServingToken,
   } = useClinic();
   const isHi = language === 'hi';
 
@@ -167,18 +170,26 @@ export function BookingTimer() {
     };
   }, []);
 
-  const bookedCount = Math.max(appointments.length, totalTodayRows);
   const clock: ISTClockDisplay = now ? getISTClockDisplay(now) : INITIAL_CLOCK_PLACEHOLDER;
   const windowEval = now
     ? evaluateBookingWindowIST(settings, bookedCount, now)
     : null;
 
-  const detailedState = windowEval?.detailedState ?? 'before_window';
-  const isFull = detailedState === 'full';
-  const isPaused = detailedState === 'paused';
-  const isBeforeOpen = detailedState === 'before_window';
-  const isAfterClose = detailedState === 'after_window';
-  const isOpen = detailedState === 'open';
+  const isFull = !isLoadingSheet && remainingSlots <= 0;
+  const isPaused = !isLoadingSheet && settings.bookingStatus !== 'OPEN';
+  const isOpen = !isLoadingSheet && isBookingOpen;
+  const isBeforeOpen =
+    !isOpen && !isFull && !isPaused && windowEval?.detailedState === 'before_window';
+  const isAfterClose = !isOpen && !isFull && !isPaused && !isBeforeOpen;
+  const detailedState = isFull
+    ? 'full'
+    : isPaused
+      ? 'paused'
+      : isOpen
+        ? 'open'
+        : isBeforeOpen
+          ? 'before_window'
+          : 'after_window';
 
   const activeCountdown = isOpen
     ? windowEval?.countdownToClose
@@ -263,33 +274,41 @@ export function BookingTimer() {
               <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-xs font-bold text-white">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" aria-hidden="true" />
                 <span>
-                  {isHi
-                    ? `अभी चल रहा टोकन: #${currentServingToken}`
-                    : `Currently Serving: Token #${currentServingToken}`}
+                  {isLoadingSheet || nextToken === null
+                    ? isHi
+                      ? 'लाइव टोकन लोड हो रहा है…'
+                      : 'Loading Live Token…'
+                    : isHi
+                      ? `अगला टोकन: #${nextToken}`
+                      : `Next Token: #${nextToken}`}
                 </span>
               </span>
             </div>
 
             <h2 className="mt-1.5 font-display text-xl font-bold tracking-tight sm:text-2xl">
-              {isFull
+              {isLoadingSheet
                 ? isHi
-                  ? `कृपया कल सुबह ${openLabel} नया टोकन बुक करें`
-                  : `All slots booked today · Next booking opens tomorrow at ${openLabel}`
-                : isPaused
+                  ? 'गूगल शीट से लाइव टोकन स्थिति लोड हो रही है…'
+                  : 'Loading live token availability from Google Sheets…'
+                : isFull
                   ? isHi
-                    ? 'बुकिंग अस्थायी रूप से रुकी हुई है'
-                    : 'Online Booking Temporarily Paused'
-                  : isBeforeOpen
+                    ? `कृपया कल सुबह ${openLabel} नया टोकन बुक करें`
+                    : `All slots booked today · Next booking opens tomorrow at ${openLabel}`
+                  : isPaused
                     ? isHi
-                      ? `बुकिंग सुबह ${openLabel} खुलेगी (${activeCountdown?.formattedEn || '--'} में)`
-                      : `Booking opens at ${openLabel} (opens in ${activeCountdown?.formattedEn || '--'})`
-                    : isAfterClose
+                      ? 'बुकिंग अस्थायी रूप से बंद है'
+                      : 'Online Booking Currently Closed'
+                    : isBeforeOpen && !withinWindow
                       ? isHi
-                        ? `अगली बुकिंग कल सुबह ${openLabel} खुलेगी`
-                        : `Next booking opens tomorrow at ${openLabel}`
-                      : isHi
-                        ? `आज कुल ${settings.dailyLimit} में से ${remainingSlots} टोकन उपलब्ध हैं`
-                        : `${remainingSlots} of ${settings.dailyLimit} OPD Tokens Available Today`}
+                        ? `बुकिंग सुबह ${openLabel} खुलेगी (${activeCountdown?.formattedEn || '--'} में)`
+                        : `Booking opens at ${openLabel} (opens in ${activeCountdown?.formattedEn || '--'})`
+                      : isAfterClose
+                        ? isHi
+                          ? `अगली बुकिंग कल सुबह ${openLabel} खुलेगी`
+                          : `Next booking opens tomorrow at ${openLabel}`
+                        : isHi
+                          ? `आज कुल ${dailyLimit} में से ${remainingSlots} टोकन उपलब्ध हैं`
+                          : `${remainingSlots} of ${dailyLimit} OPD Tokens Available Today`}
             </h2>
 
             <p className="mt-1 text-xs text-white/85 sm:text-sm">
