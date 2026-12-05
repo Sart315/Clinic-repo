@@ -4,7 +4,6 @@ import './globals.css';
 import { ClinicProvider } from '@/src/context/ClinicContext';
 import { Navbar } from '@/src/components/Navbar';
 import { Footer } from '@/src/components/Footer';
-import { SecretarySheetPreview } from '@/src/components/SecretarySheetPreview';
 
 const jakarta = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -30,18 +29,18 @@ const ibmMono = IBM_Plex_Mono({
 export const metadata: Metadata = {
   title: 'White-Label Minimalist Clinic Prototype',
   description:
-    'Luxury clinical SaaS platform with layered 3D doctor hero, visual photo-guided token booking, live IST clock, Hindi/English toggle, and real-time Google Sheets secretary queue.',
+    'Self-contained clinical OPD appointment platform with layered 3D doctor hero, live IST token queue, bilingual Hindi/English toggle, and Netlify Blobs storage.',
   openGraph: {
     title: 'White-Label Minimalist Clinic Prototype',
     description:
-      'Luxury clinical SaaS platform with layered 3D doctor hero, visual photo-guided token booking, live IST clock, and real-time Google Sheets secretary queue.',
+      'Self-contained clinical OPD appointment platform with layered 3D doctor hero, live IST token queue, bilingual Hindi/English toggle, and Netlify Blobs storage.',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
     title: 'White-Label Minimalist Clinic Prototype',
     description:
-      'Luxury clinical SaaS platform with layered 3D doctor hero, visual photo-guided token booking, live IST clock, and real-time Google Sheets secretary queue.',
+      'Self-contained clinical OPD appointment platform with layered 3D doctor hero, live IST token queue, bilingual Hindi/English toggle, and Netlify Blobs storage.',
   },
 };
 
@@ -59,7 +58,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Navbar />
           <main className="flex-1">{children}</main>
           <Footer />
-          <SecretarySheetPreview />
         </ClinicProvider>
       </body>
     </html>

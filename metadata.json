@@ -1,6 +1,6 @@
 {
   "name": "White-Label Minimalist Clinic Prototype",
-  "description": "Reusable white-label clinic website prototype with 3D scroll-video showcase, bilingual appointment booking, live IST countdown timer, and Google Sheets secretary queue.",
+  "description": "Self-contained clinical OPD appointment platform with layered 3D doctor hero, live IST token queue, bilingual Hindi/English toggle, and Netlify Blobs storage.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

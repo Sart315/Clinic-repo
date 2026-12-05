@@ -1,20 +1,23 @@
 'use client';
 
-import React, { useState } from 'react';
-import Image from 'next/image';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Check,
   Clock,
   Loader2,
   Lock,
   Phone,
+  ShieldCheck,
   User,
 } from 'lucide-react';
-import { clinicConfig } from '@/src/config/clinicConfig';
-import { clinicMedia } from '@/src/config/clinicMedia';
 import { useClinic } from '@/src/context/ClinicContext';
-import { normalizeIndianMobile, validateBookingInput } from '@/src/utils/clinicLogic';
+import { normalizeIndianMobile, sanitizeInput, validateIndianMobile } from '@/src/utils/clinicLogic';
+
+function generateMathChallenge(): { a: number; b: number } {
+  const a = Math.floor(Math.random() * 8) + 1; // 1..8
+  const b = Math.floor(Math.random() * 8) + 1; // 1..8
+  return { a, b };
+}
 
 export function AppointmentForm() {
   const {
@@ -27,22 +30,33 @@ export function AppointmentForm() {
     bookAppointment,
     settings,
     language,
-    preselectedProblem,
-    setPreselectedProblem,
   } = useClinic();
 
   const isHi = language === 'hi';
   const [patientName, setPatientName] = useState('');
   const [mobile, setMobile] = useState('');
-  const [selectedProblem, setSelectedProblem] = useState<string>(preselectedProblem);
+  // Hidden honeypot input (`website`) — must stay empty
+  const [websiteHoneypot, setWebsiteHoneypot] = useState('');
+  // 1-digit human math challenge (e.g. 4 + 3 = ?)
+  const [mathChallenge, setMathChallenge] = useState<{ a: number; b: number }>({ a: 4, b: 3 });
+  const [mathInput, setMathInput] = useState('');
+  const formLoadedAtRef = useRef<number>(0);
+
   const [fieldErrors, setFieldErrors] = useState<{
     patientName?: string;
     mobile?: string;
-    problem?: string;
+    math?: string;
     general?: string;
   }>({});
 
-  const activeProblem = selectedProblem || preselectedProblem;
+  useEffect(() => {
+    formLoadedAtRef.current = Date.now();
+    const timer = window.setTimeout(() => {
+      setMathChallenge(generateMathChallenge());
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const isLocked = isLoadingSheet || !isBookingOpen;
   const detailedState = bookingWindowEval.detailedState;
   const openCountdownText = isHydrated ? bookingWindowEval.countdownToOpen.formattedEn : '--h --m --s';
@@ -57,14 +71,9 @@ export function AppointmentForm() {
       ? '9:00 AM IST'
       : bookingWindowEval.closeTime12h;
 
-  const handleSelectProblem = (value: string) => {
-    if (isLocked || isSubmittingBooking) return;
-    setSelectedProblem(value);
-    setPreselectedProblem(value);
-    if (fieldErrors.problem) {
-      setFieldErrors((prev) => ({ ...prev, problem: undefined }));
-    }
-  };
+  const expectedMathSum = mathChallenge.a + mathChallenge.b;
+  const isMathSolved =
+    mathInput.trim() !== '' && Number(mathInput.trim()) === expectedMathSum;
 
   const handleMobileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const cleaned = normalizeIndianMobile(e.target.value);
@@ -78,28 +87,67 @@ export function AppointmentForm() {
     e.preventDefault();
     if (isLocked || isSubmittingBooking) return;
 
-    const validation = validateBookingInput({
-      patientName,
-      mobile,
-      problem: activeProblem,
-    });
+    // 1. Frontend Honeypot verification
+    if (websiteHoneypot.trim().length > 0) {
+      setFieldErrors({ general: 'Automated submission blocked.' });
+      return;
+    }
 
-    if (!validation.valid) {
-      setFieldErrors(validation.errors);
+    // 2. Frontend 2-second minimum fill time check
+    const formFillMs = Date.now() - formLoadedAtRef.current;
+    if (formFillMs < 2000) {
+      setFieldErrors({
+        general: isHi
+          ? 'कृपया फ़ॉर्म भरने के बाद कम से कम 2 सेकंड प्रतीक्षा करें।'
+          : 'Please wait at least 2 seconds before submitting the form.',
+      });
+      return;
+    }
+
+    // 3. Validate Patient Name & 10-digit Indian Mobile Number (/^[6-9]\d{9}$/)
+    const errors: typeof fieldErrors = {};
+    const cleanName = sanitizeInput(patientName, 80).replace(/^'+/, '').trim();
+    if (!cleanName || cleanName.length < 2) {
+      errors.patientName = isHi
+        ? 'कृपया मरीज़ का पूरा नाम लिखें'
+        : 'Please enter patient full name (at least 2 characters)';
+    }
+
+    const cleanMobile = normalizeIndianMobile(mobile);
+    if (!validateIndianMobile(cleanMobile)) {
+      errors.mobile = isHi
+        ? 'सही 10 अंकों का भारतीय मोबाइल नंबर लिखें (6–9 से शुरू)'
+        : 'Enter a valid 10-digit Indian mobile number (starts with 6–9)';
+    }
+
+    // 4. Validate 1-digit human math check
+    if (!isMathSolved) {
+      errors.math = isHi
+        ? `कृपया सही उत्तर लिखें (${mathChallenge.a} + ${mathChallenge.b} = ?)`
+        : `Please solve the human check (${mathChallenge.a} + ${mathChallenge.b} = ?)`;
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
       return;
     }
 
     setFieldErrors({});
     try {
       await bookAppointment({
-        patientName,
-        mobile,
-        problem: activeProblem,
+        name: cleanName,
+        phone: cleanMobile,
+        website: websiteHoneypot,
+        formFillMs,
+        mathA: mathChallenge.a,
+        mathB: mathChallenge.b,
+        mathAnswer: Number(mathInput.trim()),
       });
       setPatientName('');
       setMobile('');
-      setSelectedProblem('');
-      setPreselectedProblem('');
+      setMathInput('');
+      setMathChallenge(generateMathChallenge());
+      formLoadedAtRef.current = Date.now();
     } catch (err) {
       setFieldErrors({
         general:
@@ -121,16 +169,16 @@ export function AppointmentForm() {
             id="booking-form-heading"
             className="font-display text-2xl font-bold tracking-tight text-[#0F172A] sm:text-3xl"
           >
-            {isHi ? 'आसान टोकन बुकिंग (3 चरण)' : 'Easy 3-Step Token Booking'}
+            {isHi ? 'त्वरित ओपीडी टोकन बुकिंग' : 'Instant OPD Token Booking'}
           </h1>
           <p className="mt-1 text-sm text-[#475569]">
             {isHi
-              ? 'बस फोटो चुनें, नाम और मोबाइल नंबर लिखें — तुरंत आपका लाइव टोकन बन जाएगा।'
-              : 'Tap your problem photo, enter name & mobile number, and get your live token instantly.'}
+              ? 'मरीज़ का नाम और 10 अंकों का मोबाइल नंबर दर्ज करें — तुरंत आपका लाइव टोकन बन जाएगा।'
+              : 'Enter Patient Name and 10-digit Indian Mobile Number to reserve your live OPD token.'}
           </p>
         </div>
 
-        {/* Open Window Banner (Between 7:00 AM and 9:00 AM IST) */}
+        {/* Open Window Banner */}
         {!isLocked && (
           <div
             role="status"
@@ -148,7 +196,7 @@ export function AppointmentForm() {
           </div>
         )}
 
-        {/* Locked Alert when Before 7:00 AM IST, After 9:00 AM IST, Paused, or Daily Limit Full */}
+        {/* Locked Alert when Outside Window, Closed, or Daily Limit Full */}
         {isLocked && (
           <div
             role="alert"
@@ -174,13 +222,13 @@ export function AppointmentForm() {
                 <>
                   <p className="font-bold">
                     {isHi
-                      ? 'ओपीडी बुकिंग अस्थायी रूप से रोकी गई है'
-                      : 'OPD Booking Temporarily Paused by Clinic'}
+                      ? 'ओपीडी बुकिंग अस्थायी रूप से बंद है'
+                      : 'OPD Booking Temporarily Closed by Clinic'}
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-[#475569]">
                     {isHi
-                      ? 'डॉक्टर या क्लिनिक डेस्क द्वारा बुकिंग फिर से शुरू करते ही यह फॉर्म खुल जाएगा।'
-                      : 'Online token booking has been paused by the clinic desk. Please check back shortly.'}
+                      ? 'क्लिनिक डेस्क द्वारा बुकिंग फिर से शुरू करते ही यह फॉर्म खुल जाएगा।'
+                      : 'Online token booking is currently closed by the clinic desk. Please check back shortly.'}
                   </p>
                 </>
               ) : detailedState === 'before_window' ? (
@@ -217,6 +265,7 @@ export function AppointmentForm() {
         {fieldErrors.general && (
           <div
             role="alert"
+            data-testid="booking-form-error"
             className="mt-4 flex items-center gap-2 rounded-2xl border border-[#F59E0B]/50 bg-[#FFFBEB] px-4 py-3 text-xs font-bold text-[#B45309]"
           >
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -224,88 +273,32 @@ export function AppointmentForm() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-6">
-          {/* STEP 1: Tap Photo of Problem */}
-          <fieldset disabled={isLocked || isSubmittingBooking}>
-            <legend className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#2E5BFF] font-mono text-xs font-bold text-white">
-                1
-              </span>
-              <span>
-                {isHi
-                  ? 'फोटो देखकर अपनी समस्या पर टैप करें'
-                  : 'Tap the Photo of Your Health Problem'}
-              </span>
-            </legend>
+        <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-5">
+          {/* Hidden Honeypot Input (`website`) for Bot Protection */}
+          <div className="hidden" aria-hidden="true">
+            <label htmlFor="patient-website-hp">Website</label>
+            <input
+              id="patient-website-hp"
+              name="website"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={websiteHoneypot}
+              onChange={(e) => setWebsiteHoneypot(e.target.value)}
+            />
+          </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-              {clinicConfig.problems.map((problem) => {
-                const isSelected = activeProblem === problem.value;
-                const photo = clinicMedia.problemPhotos[problem.imageKey];
-                return (
-                  <button
-                    key={problem.id}
-                    type="button"
-                    aria-pressed={isSelected}
-                    data-testid={`problem-photo-${problem.id}`}
-                    onClick={() => handleSelectProblem(problem.value)}
-                    className={`clinic-card-gpu group relative flex flex-col overflow-hidden rounded-2xl border-2 text-left transition-[transform,border-color,background-color] duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2E5BFF] ${
-                      isSelected
-                        ? 'border-[#2E5BFF] bg-[#EFF6FF] shadow-sm'
-                        : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#2E5BFF]/60'
-                    } disabled:cursor-not-allowed disabled:opacity-55`}
-                  >
-                    <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EFF6FF]">
-                      <Image
-                        src={photo}
-                        alt={isHi ? problem.titleHi : problem.titleEn}
-                        fill
-                        loading="eager"
-                        placeholder="blur"
-                        quality={78}
-                        sizes="(max-width: 640px) 50vw, 240px"
-                        className="object-cover"
-                      />
-                      {isSelected && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-[#2E5BFF] text-white shadow-md"
-                        >
-                          <Check className="h-4 w-4 stroke-[2.5]" />
-                        </span>
-                      )}
-                    </div>
-                    <div className="p-2.5">
-                      <p className="text-xs font-bold leading-snug text-[#0F172A]">
-                        {isHi ? problem.titleHi : problem.titleEn}
-                      </p>
-                      <p className="mt-0.5 text-[11px] leading-tight text-[#475569]">
-                        {isHi ? problem.titleEn : problem.titleHi}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {fieldErrors.problem && (
-              <p id="symptom-error" className="mt-2 text-xs font-bold text-[#DC2626]">
-                {fieldErrors.problem}
-              </p>
-            )}
-          </fieldset>
-
-          {/* STEP 2: Patient Name */}
+          {/* FIELD 1: Patient Name */}
           <div>
             <label
               htmlFor="patient-name"
               className="flex items-center gap-2 text-sm font-bold text-[#0F172A]"
             >
               <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#2E5BFF] font-mono text-xs font-bold text-white">
-                2
+                1
               </span>
               <span>
-                {isHi ? 'मरीज़ का पूरा नाम लिखें' : 'Enter Patient Full Name'}
+                {isHi ? 'मरीज़ का पूरा नाम लिखें' : 'Patient Full Name'}
               </span>
             </label>
             <div className="relative mt-2">
@@ -322,11 +315,15 @@ export function AppointmentForm() {
                 value={patientName}
                 onChange={(e) => {
                   setPatientName(e.target.value);
-                  if (fieldErrors.patientName) {
-                    setFieldErrors((prev) => ({ ...prev, patientName: undefined }));
+                  if (fieldErrors.patientName || fieldErrors.general) {
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      patientName: undefined,
+                      general: undefined,
+                    }));
                   }
                 }}
-                placeholder={isHi ? 'जैसे: रमेश कुमार / Aarav Sharma' : 'e.g. Aarav Sharma / रमेश कुमार'}
+                placeholder={isHi ? 'जैसे: रमेश कुमार / Aarav Sharma' : 'e.g. Aarav Sharma'}
                 aria-invalid={Boolean(fieldErrors.patientName)}
                 aria-describedby={fieldErrors.patientName ? 'patient-name-error' : undefined}
                 className="block min-h-[50px] w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] py-3 pr-4 pl-11 text-base text-[#0F172A] placeholder:text-[#475569]/60 transition-colors focus:border-[#2E5BFF] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
@@ -339,17 +336,17 @@ export function AppointmentForm() {
             )}
           </div>
 
-          {/* STEP 3: 10-Digit Mobile Number */}
+          {/* FIELD 2: 10-Digit Indian Mobile Number */}
           <div>
             <label
               htmlFor="patient-mobile"
               className="flex items-center gap-2 text-sm font-bold text-[#0F172A]"
             >
               <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#2E5BFF] font-mono text-xs font-bold text-white">
-                3
+                2
               </span>
               <span>
-                {isHi ? '10 अंकों का मोबाइल नंबर लिखें' : 'Enter 10-Digit Mobile Number'}
+                {isHi ? '10 अंकों का मोबाइल नंबर लिखें' : '10-Digit Indian Mobile Number'}
               </span>
             </label>
             <div className="mt-2 flex items-stretch gap-2">
@@ -384,22 +381,81 @@ export function AppointmentForm() {
               <p id="mobile-hint" className="mt-1.5 text-xs text-[#475569]">
                 {isHi
                   ? 'एक मोबाइल नंबर से प्रतिदिन एक ही टोकन बुक होता है।'
-                  : 'One unique token per mobile number per day • Verified at clinic reception.'}
+                  : 'One unique token per mobile number per day • Duplicate bookings blocked automatically.'}
               </p>
             )}
           </div>
 
-          {/* Giant Dynamic Sapphire 3D Confirm Button */}
+          {/* FIELD 3: Lightweight Human Check (1-digit math check e.g. 4 + 3 = ?) */}
+          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+            <label
+              htmlFor="human-math-check"
+              className="flex items-center justify-between gap-2 text-xs font-bold text-[#0F172A] sm:text-sm"
+            >
+              <span className="inline-flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
+                <span>
+                  {isHi ? 'मानव सत्यापन (स्पैम सुरक्षा):' : 'Human Verification Check:'}
+                </span>
+              </span>
+              <span
+                data-testid="math-challenge-prompt"
+                className="rounded-lg bg-[#EFF6FF] px-3 py-1 font-mono text-sm font-extrabold tabular-nums text-[#1D4ED8]"
+              >
+                {mathChallenge.a} + {mathChallenge.b} = ?
+              </span>
+            </label>
+
+            <div className="mt-2.5 flex items-center gap-3">
+              <input
+                id="human-math-check"
+                name="mathAnswer"
+                type="number"
+                inputMode="numeric"
+                disabled={isLocked || isSubmittingBooking}
+                value={mathInput}
+                onChange={(e) => {
+                  setMathInput(e.target.value);
+                  if (fieldErrors.math || fieldErrors.general) {
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      math: undefined,
+                      general: undefined,
+                    }));
+                  }
+                }}
+                placeholder={isHi ? 'यहाँ उत्तर लिखें' : 'Enter sum'}
+                data-testid="math-challenge-input"
+                className="block min-h-[44px] w-36 rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 font-mono text-base font-bold tabular-nums text-[#0F172A] focus:border-[#2E5BFF] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              <span className="text-xs font-medium text-[#475569]">
+                {isMathSolved
+                  ? isHi
+                    ? '✓ सत्यापित'
+                    : '✓ Verified'
+                  : isHi
+                    ? `${mathChallenge.a} और ${mathChallenge.b} का जोड़ लिखें`
+                    : `Solve ${mathChallenge.a} + ${mathChallenge.b} to enable Submit`}
+              </span>
+            </div>
+
+            {fieldErrors.math && (
+              <p className="mt-1.5 text-xs font-bold text-[#DC2626]">{fieldErrors.math}</p>
+            )}
+          </div>
+
+          {/* Submit Button — Enabled strictly when isBookingOpen === true and math check solved */}
           <button
             type="submit"
-            disabled={isLocked || isSubmittingBooking}
+            data-testid="booking-submit-btn"
+            disabled={isLocked || isSubmittingBooking || !isMathSolved}
             className="clinic-btn-dynamic inline-flex min-h-[56px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-6 py-3.5 text-base font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2E5BFF] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
           >
             {isSubmittingBooking ? (
               <>
                 <Loader2 className="relative z-10 h-5 w-5 animate-spin" aria-hidden="true" />
                 <span className="relative z-10">
-                  {isHi ? 'लाइव टोकन चेक और बुक हो रहा है…' : 'Rechecking Sheet & Generating Token…'}
+                  {isHi ? 'लाइव टोकन बुक हो रहा है…' : 'Generating Your Live Token…'}
                 </span>
               </>
             ) : (

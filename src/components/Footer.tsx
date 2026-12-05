@@ -7,7 +7,7 @@ import { clinicConfig } from '@/src/config/clinicConfig';
 import { useClinic } from '@/src/context/ClinicContext';
 
 export function Footer() {
-  const { language } = useClinic();
+  const { language, cms, settings } = useClinic();
   const isHi = language === 'hi';
   const { branding } = clinicConfig;
 
@@ -18,32 +18,32 @@ export function Footer() {
     >
       <div className="mx-auto max-w-[1260px] px-4 py-12 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
-          {/* Clinic Brand Summary */}
+          {/* Clinic Brand Summary (Live from CMS) */}
           <div className="md:col-span-5">
             <h2 className="font-display text-xl font-bold text-white">
-              {isHi ? branding.clinicNameHi : branding.clinicName}
+              {cms.Clinic_Name}
             </h2>
             <p className="mt-1 text-sm font-semibold text-[#6B8EFF]">
-              {isHi ? branding.doctorNameHi : branding.doctorName} · {branding.qualifications.degree}
+              {cms.Doctor_Name} · {cms.Qualification}
             </p>
             <p className="mt-3 max-w-sm text-sm leading-relaxed text-[#94A3B8]">
               {isHi ? branding.doctorBioHi : branding.doctorBioEn}
             </p>
           </div>
 
-          {/* Contact & Hours */}
+          {/* Contact & Hours (Live from CMS) */}
           <div className="space-y-2.5 text-sm text-[#CBD5E1] md:col-span-4">
             <p className="flex items-start gap-2.5">
               <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#6B8EFF]" aria-hidden="true" />
-              <span>{isHi ? branding.locationHi : branding.locationEn}</span>
+              <span>{cms.Location_Address}</span>
             </p>
             <p className="flex items-center gap-2.5">
               <Phone className="h-4 w-4 shrink-0 text-[#6B8EFF]" aria-hidden="true" />
-              <span className="font-mono tabular-nums">{branding.phoneDisplay}</span>
+              <span className="font-mono tabular-nums">{cms.Phone_Number}</span>
             </p>
             <p className="flex items-center gap-2.5">
               <Clock className="h-4 w-4 shrink-0 text-[#6B8EFF]" aria-hidden="true" />
-              <span>{isHi ? branding.opdHoursDisplayHi : branding.opdHoursDisplayEn}</span>
+              <span>{cms.Clinic_Timings_Text}</span>
             </p>
           </div>
 
@@ -66,13 +66,12 @@ export function Footer() {
 
         <div className="mt-10 flex flex-col gap-2 border-t border-white/10 pt-6 text-xs text-[#94A3B8] sm:flex-row sm:items-center sm:justify-between">
           <span>
-            © {new Date().getFullYear()} {isHi ? branding.clinicNameHi : branding.clinicName} ·{' '}
-            {branding.qualifications.registrationNo}
+            © {new Date().getFullYear()} {cms.Clinic_Name} · {branding.qualifications.registrationNo}
           </span>
           <span>
             {isHi
-              ? 'दैनिक टोकन बुकिंग समय: सुबह 7:00 बजे – सुबह 9:00 बजे IST'
-              : 'Daily Online Token Booking Window: 7:00 AM – 9:00 AM IST'}
+              ? `दैनिक टोकन बुकिंग समय: ${settings.bookingOpenTime || '07:00'} – ${settings.bookingCloseTime || '09:00'} IST`
+              : `Daily Online Token Booking Window: ${settings.bookingOpenTime || '07:00'} – ${settings.bookingCloseTime || '09:00'} IST`}
           </span>
         </div>
       </div>

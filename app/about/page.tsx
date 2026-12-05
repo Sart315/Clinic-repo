@@ -21,10 +21,18 @@ import { clinicMedia } from '@/src/config/clinicMedia';
 import { useClinic } from '@/src/context/ClinicContext';
 
 export default function AboutPage() {
-  const { language } = useClinic();
+  const { language, cms, settings } = useClinic();
   const isHi = language === 'hi';
-  const { branding, opd } = clinicConfig;
+  const { branding } = clinicConfig;
   const { qualifications } = branding;
+
+  const clinicNameDisplay = cms.Clinic_Name || (isHi ? branding.clinicNameHi : branding.clinicName);
+  const doctorNameDisplay = cms.Doctor_Name || (isHi ? branding.doctorNameHi : branding.doctorName);
+  const qualificationDisplay = cms.Qualification || qualifications.degree;
+  const locationDisplay = cms.Location_Address || (isHi ? branding.locationHi : branding.locationEn);
+  const phoneDisplay = cms.Phone_Number || branding.phoneDisplay;
+  const timingsDisplay =
+    cms.Clinic_Timings_Text || (isHi ? branding.opdHoursDisplayHi : branding.opdHoursDisplayEn);
 
   const carePillars = [
     {
@@ -40,8 +48,8 @@ export default function AboutPage() {
       num: '02',
       titleEn: 'Respect for Your Time (Zero-Wait OPD)',
       titleHi: 'आपके समय का सम्मान (बिना लंबी लाइन)',
-      bodyEn: `Each token calculates your expected arrival slot automatically from our ${opd.patientsPerHour} patients/hour consultation pace so you spend minutes, not hours, waiting.`,
-      bodyHi: `हर टोकन पर आपका सही संभावित समय (${opd.patientsPerHour} मरीज़/घंटा) तुरंत दिखता है ताकि आपको घंटों इंतज़ार न करना पड़े।`,
+      bodyEn: `Each token calculates your expected arrival slot automatically from our ${settings.patientsPerHour} patients/hour consultation pace so you spend minutes, not hours, waiting.`,
+      bodyHi: `हर टोकन पर आपका सही संभावित समय (${settings.patientsPerHour} मरीज़/घंटा) तुरंत दिखता है ताकि आपको घंटों इंतज़ार न करना पड़े।`,
     },
     {
       num: '03',
@@ -75,8 +83,8 @@ export default function AboutPage() {
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-white/90 sm:text-base">
             {isHi
-              ? `${branding.clinicNameHi} में ${branding.doctorNameHi} के नेतृत्व में आधुनिक, स्वच्छ और भरोसेमंद चिकित्सा सेवा।`
-              : `Meet ${branding.doctorName} at ${branding.clinicName} — combining clinical rigor with warm, accessible family healthcare.`}
+              ? `${clinicNameDisplay} में ${doctorNameDisplay} के नेतृत्व में आधुनिक, स्वच्छ और भरोसेमंद चिकित्सा सेवा।`
+              : `Meet ${doctorNameDisplay} at ${clinicNameDisplay} — combining clinical rigor with warm, accessible family healthcare.`}
           </p>
         </div>
       </section>
@@ -93,7 +101,7 @@ export default function AboutPage() {
                 />
                 <Image
                   src={clinicMedia.doctorCutout}
-                  alt={branding.doctorName}
+                  alt={doctorNameDisplay}
                   fill
                   priority
                   quality={82}
@@ -109,10 +117,10 @@ export default function AboutPage() {
                   {isHi ? branding.doctorTitleHi : branding.doctorTitleEn}
                 </p>
                 <h2 className="mt-1.5 font-display text-3xl font-bold text-[#0F172A]">
-                  {isHi ? branding.doctorNameHi : branding.doctorName}
+                  {doctorNameDisplay}
                 </h2>
                 <p className="mt-1 text-base font-bold text-[#2E5BFF]">
-                  {qualifications.degree}
+                  {qualificationDisplay}
                 </p>
 
                 <p className="mt-4 text-sm leading-relaxed text-[#475569] sm:text-base">
@@ -214,15 +222,15 @@ export default function AboutPage() {
               </p>
               <p className="flex items-center gap-2 text-[#475569]">
                 <MapPin className="h-4 w-4 shrink-0 text-[#2E5BFF]" aria-hidden="true" />
-                <span>{isHi ? branding.locationHi : branding.locationEn}</span>
+                <span>{locationDisplay}</span>
               </p>
               <p className="flex items-center gap-2 text-[#475569]">
                 <Clock className="h-4 w-4 shrink-0 text-[#2E5BFF]" aria-hidden="true" />
-                <span>{isHi ? branding.opdHoursDisplayHi : branding.opdHoursDisplayEn}</span>
+                <span>{timingsDisplay}</span>
               </p>
               <p className="flex items-center gap-2 font-mono font-semibold text-[#475569]">
                 <Phone className="h-4 w-4 shrink-0 text-[#2E5BFF]" aria-hidden="true" />
-                <span>{branding.phoneDisplay}</span>
+                <span>{phoneDisplay}</span>
               </p>
             </div>
             <Link

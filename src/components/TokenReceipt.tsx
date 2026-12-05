@@ -1,19 +1,18 @@
 'use client';
 
 import React from 'react';
-import Image from 'next/image';
 import {
   CheckCircle2,
   Clock,
   Download,
-  FileSpreadsheet,
   Loader2,
+  MapPin,
+  Phone,
   Printer,
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
 import { clinicConfig } from '@/src/config/clinicConfig';
-import { clinicMedia } from '@/src/config/clinicMedia';
 import { useClinic } from '@/src/context/ClinicContext';
 
 export function TokenReceipt() {
@@ -21,7 +20,6 @@ export function TokenReceipt() {
     isLoadingSheet,
     latestReceipt,
     setLatestReceipt,
-    appointments,
     nextToken,
     expectedTime,
     bookedCount,
@@ -30,18 +28,14 @@ export function TokenReceipt() {
     dailySheetName,
     effectiveBookingState,
     settings,
+    cms,
     language,
-    preselectedProblem,
   } = useClinic();
 
   const isHi = language === 'hi';
   const isConfirmed = Boolean(latestReceipt);
   const displayTokenNo = latestReceipt ? latestReceipt.tokenNo : nextToken;
   const displayExpectedTime = latestReceipt ? latestReceipt.expectedTime : expectedTime;
-
-  const matchedProblem = clinicConfig.problems.find(
-    (p) => p.value === (latestReceipt?.problem || preselectedProblem)
-  );
 
   const handlePrintSlip = () => {
     if (typeof window !== 'undefined') {
@@ -53,19 +47,18 @@ export function TokenReceipt() {
     if (typeof window === 'undefined' || displayTokenNo === null) return;
     const slipLines = [
       '=============================================',
-      `  ${clinicConfig.branding.clinicName} — DIGITAL OPD TOKEN SLIP`,
-      `  ${clinicConfig.branding.doctorName} (${clinicConfig.branding.qualifications.degree})`,
+      `  ${cms.Clinic_Name} — DIGITAL OPD TOKEN SLIP`,
+      `  ${cms.Doctor_Name} (${cms.Qualification})`,
       '=============================================',
       `Token Number       : #${displayTokenNo}`,
       `Expected Slot (IST): ${displayExpectedTime}`,
-      `Date / Sheet Tab   : ${latestReceipt?.date || dailySheetName}`,
+      `Date (IST)         : ${latestReceipt?.date || dailySheetName}`,
       `Patient Name       : ${latestReceipt?.patientName || 'Preview Slot'}`,
       `Mobile Number      : ${latestReceipt ? `+91 ${latestReceipt.mobile}` : 'Not Submitted Yet'}`,
-      `Selected Service   : ${latestReceipt?.problem || matchedProblem?.titleEn || 'General Consultation'}`,
-      `Status             : ${latestReceipt ? 'Confirmed (Waiting)' : 'Live Preview'}`,
+      `Status             : ${latestReceipt ? 'Confirmed' : 'Live Preview'}`,
       '---------------------------------------------',
-      `Clinic Address     : ${clinicConfig.branding.locationEn}`,
-      `Reception Desk     : ${clinicConfig.branding.phoneDisplay}`,
+      `Clinic Address     : ${cms.Location_Address}`,
+      `Reception Desk     : ${cms.Phone_Number}`,
       `Arrival Guidance   : Please arrive ${clinicConfig.opd.arrivalBufferMinutes} minutes before your expected IST slot.`,
       '=============================================',
     ].join('\n');
@@ -96,8 +89,7 @@ export function TokenReceipt() {
             {isHi ? 'आपकी डिजिटल टोकन पर्ची' : 'Your Digital Token Slip'}
           </h2>
           <p className="mt-1 text-xs font-medium text-[#475569]">
-            {isHi ? clinicConfig.branding.clinicNameHi : clinicConfig.branding.clinicName} ·{' '}
-            {isHi ? clinicConfig.branding.doctorNameHi : clinicConfig.branding.doctorName}
+            {cms.Clinic_Name} · {cms.Doctor_Name}
           </p>
         </div>
 
@@ -109,7 +101,7 @@ export function TokenReceipt() {
               <span>{isHi ? 'आपका टोकन कन्फर्म हो गया है' : 'Token Confirmed'}</span>
             </div>
           ) : (
-            <p className="mb-2 text-xs font-bold text-[#1D4ED8] uppercase tracking-wider">
+            <p className="mb-2 text-xs font-bold tracking-wider text-[#1D4ED8] uppercase">
               {effectiveBookingState === 'full'
                 ? isHi
                   ? 'अगले दिन के टोकन का पूर्वावलोकन'
@@ -141,26 +133,27 @@ export function TokenReceipt() {
             <Clock className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
             <span data-testid="expected-time-display">
               {isHi ? 'संभावित समय:' : 'Expected Time:'}{' '}
-              {isLoadingSheet && !latestReceipt ? (isHi ? 'लोड हो रहा है…' : 'Loading…') : displayExpectedTime}
+              {isLoadingSheet && !latestReceipt
+                ? isHi
+                  ? 'लोड हो रहा है…'
+                  : 'Loading…'
+                : displayExpectedTime}
             </span>
           </div>
 
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-[#475569]">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-white px-3 py-1 text-[11px] font-bold text-[#1E40AF]">
-              <FileSpreadsheet className="h-3.5 w-3.5 text-[#2E5BFF]" aria-hidden="true" />
-              <span>
-                {isLoadingSheet
-                  ? isHi
-                    ? 'लाइव गूगल शीट से डेटा आ रहा है…'
-                    : 'Fetching live queue from Google Sheets…'
-                  : isHi
-                    ? `आज बुक: ${bookedCount}/${dailyLimit} · शेष: ${remainingSlots}`
-                    : `Booked Today: ${bookedCount}/${dailyLimit} · Remaining: ${remainingSlots}`}
-              </span>
+            <span>
+              {isLoadingSheet
+                ? isHi
+                  ? 'लाइव उपलब्धता लोड हो रही है…'
+                  : 'Checking live slot availability…'
+                : isHi
+                  ? `आज बुक: ${bookedCount}/${dailyLimit} · शेष: ${remainingSlots}`
+                  : `Booked Today: ${bookedCount} / ${dailyLimit} · Remaining: ${remainingSlots}`}
             </span>
           </div>
 
-          {/* Patient & Visual Problem Confirmation */}
+          {/* Patient Confirmation Details (Shown only for the current patient's own booking receipt) */}
           {latestReceipt && (
             <div className="mt-5 flex flex-col items-center gap-1.5 border-t border-[#DBEAFE] pt-4 text-xs text-[#475569]">
               <p className="text-base font-bold text-[#0F172A]">{latestReceipt.patientName}</p>
@@ -169,98 +162,29 @@ export function TokenReceipt() {
               </p>
             </div>
           )}
-
-          {matchedProblem && (
-            <div className="mt-4 flex items-center gap-3 rounded-xl border border-[#CBD5E1] bg-white p-2.5 text-left">
-              <div className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg bg-[#EFF6FF]">
-                <Image
-                  src={clinicMedia.problemPhotos[matchedProblem.imageKey]}
-                  alt={isHi ? matchedProblem.titleHi : matchedProblem.titleEn}
-                  fill
-                  placeholder="blur"
-                  quality={78}
-                  sizes="64px"
-                  className="object-cover"
-                />
-              </div>
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-[#475569]">
-                  {isHi ? 'चुनी गई समस्या' : 'Selected Problem'}
-                </p>
-                <p className="truncate text-xs font-bold text-[#0F172A]">
-                  {isHi ? matchedProblem.titleHi : matchedProblem.titleEn}
-                </p>
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* Auto-Updating Live Sheet Queue Table (Zero Manual Buttons) */}
-        <div
-          data-testid="live-sheet-queue-card"
-          className="mt-5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
-              <FileSpreadsheet className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
-              <span>
-                {isHi
-                  ? `आज की लाइव शीट बुकिंग (${dailySheetName})`
-                  : `Today's Live Sheet Bookings (${dailySheetName})`}
-              </span>
+        {/* Live Clinic CMS Details Card */}
+        <div className="mt-5 space-y-2.5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-[#475569]">
+          <div className="flex items-start gap-2.5">
+            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#2E5BFF]" aria-hidden="true" />
+            <div>
+              <p className="font-bold text-[#0F172A]">{cms.Clinic_Name}</p>
+              <p>{cms.Location_Address}</p>
             </div>
-            <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#1D4ED8]">
-              {isLoadingSheet || nextToken === null
-                ? 'Loading…'
-                : isHi
-                  ? `अगला: #${nextToken}`
-                  : `Next: #${nextToken}`}
-            </span>
           </div>
-
-          {isLoadingSheet ? (
-            <p className="mt-2 text-xs text-[#64748B]">
-              {isHi
-                ? 'गूगल शीट से आज की बुकिंग सूची लोड हो रही है…'
-                : 'Loading today’s live bookings from Google Sheets…'}
-            </p>
-          ) : appointments.length === 0 ? (
-            <p className="mt-2 text-xs text-[#64748B]">
-              {isHi
-                ? 'आज की शीट में अभी कोई बुकिंग नहीं है। पहली बुकिंग टोकन #1 से शुरू होगी।'
-                : 'No bookings in today’s sheet yet. First booking starts at Token #1.'}
-            </p>
-          ) : (
-            <ul className="mt-2.5 max-h-36 space-y-1.5 overflow-y-auto pr-1">
-              {appointments.map((apt) => (
-                <li
-                  key={apt.id || `sheet-row-${apt.tokenNo}`}
-                  data-testid={`live-sheet-row-${apt.tokenNo}`}
-                  className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex h-6 min-w-[32px] items-center justify-center rounded-lg bg-[#EFF6FF] px-1.5 font-mono text-xs font-extrabold text-[#1D4ED8]">
-                      #{apt.tokenNo}
-                    </span>
-                    <div>
-                      <p className="font-bold text-[#0F172A]">{apt.patientName}</p>
-                      <p className="text-[10px] text-[#64748B]">{apt.problem}</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-mono text-xs font-bold text-[#0F172A]">
-                      {apt.expectedTime}
-                    </p>
-                    <p className="text-[10px] font-semibold text-[#15803D]">{apt.status}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+          <div className="flex items-center gap-2.5">
+            <Phone className="h-4 w-4 shrink-0 text-[#2E5BFF]" aria-hidden="true" />
+            <span className="font-mono font-semibold tabular-nums text-[#0F172A]">
+              {cms.Phone_Number}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{cms.Clinic_Timings_Text}</span>
+          </div>
         </div>
 
         {/* Simple Visual Next Steps */}
-        <div className="mt-6 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-5">
+        <div className="mt-5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-5">
           <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
             <ShieldCheck className="h-4 w-4 text-[#2E5BFF]" aria-hidden="true" />
             <span>{isHi ? 'क्लिनिक आने के आसान निर्देश' : 'Simple Visit Checklist'}</span>

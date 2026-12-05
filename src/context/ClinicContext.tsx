@@ -10,7 +10,12 @@ import React, {
   useState,
 } from 'react';
 import { MotionConfig } from 'motion/react';
-import { getDefaultSettings, sheetService } from '@/src/services/sheetService';
+import {
+  ClinicCMS,
+  DEFAULT_CMS_VALUES,
+  getDefaultSettings,
+  sheetService,
+} from '@/src/services/sheetService';
 import {
   AppointmentRecord,
   BookingWindowEvaluation,
@@ -30,7 +35,7 @@ interface ClinicContextValue {
   preselectedProblem: string;
   setPreselectedProblem: (val: string) => void;
   settings: ClinicSettings;
-  appointments: AppointmentRecord[];
+  cms: ClinicCMS;
   bookedCount: number;
   dailyLimit: number;
   remainingSlots: number;
@@ -48,30 +53,32 @@ interface ClinicContextValue {
   isSubmittingBooking: boolean;
   refreshLiveSheetState: () => Promise<void>;
   bookAppointment: (input: {
-    patientName: string;
-    mobile: string;
-    problem: string;
+    name: string;
+    phone: string;
+    website: string;
+    formFillMs: number;
+    mathA: number;
+    mathB: number;
+    mathAnswer: number;
   }) => Promise<AppointmentRecord>;
   isAdminEditOpen: boolean;
   openAdminEditModal: () => void;
   closeAdminEditModal: () => void;
-  saveClinicSettings: (next: ClinicSettings) => Promise<void>;
 }
 
 const ClinicContext = createContext<ClinicContextValue | null>(null);
 
 export function ClinicProvider({ children }: { children: React.ReactNode }) {
-  // Never initialize nextToken to a hardcoded default like 1; keep it null until GET arrives
   const [isLoadingSheet, setIsLoadingSheet] = useState<boolean>(true);
   const [nextToken, setNextToken] = useState<number | null>(null);
   const [bookedCount, setBookedCount] = useState<number>(0);
-  const [dailyLimit, setDailyLimit] = useState<number>(80);
-  const [remainingSlots, setRemainingSlots] = useState<number>(80);
+  const [dailyLimit, setDailyLimit] = useState<number>(300);
+  const [remainingSlots, setRemainingSlots] = useState<number>(300);
   const [expectedTime, setExpectedTime] = useState<string>('--:--');
   const [withinWindow, setWithinWindow] = useState<boolean>(false);
   const [isBookingOpen, setIsBookingOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<ClinicSettings>(getDefaultSettings);
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
+  const [cms, setCms] = useState<ClinicCMS>(DEFAULT_CMS_VALUES);
   const [dailySheetName, setDailySheetName] = useState<string>(
     () => getISTDateComponents().dateString
   );
@@ -95,8 +102,8 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       setWithinWindow(loaded.withinWindow);
       setIsBookingOpen(loaded.isBookingOpen);
       setSettings(loaded.settings);
-      setAppointments(loaded.appointments);
-      setDailySheetName(loaded.dailySheetName);
+      setCms(loaded.cms);
+      setDailySheetName(loaded.date);
       setIsLoadingSheet(false);
       setClockTick(new Date());
     },
@@ -112,7 +119,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     }
   }, [applyBackendState]);
 
-  // 1. Auto-fetch GET ${SCRIPT_URL}?t=${Date.now()} on page load, tab focus, and every 30 seconds
+  // Poll GET /api/status on page load, tab focus, and every 15 seconds
   useEffect(() => {
     let active = true;
 
@@ -129,10 +136,10 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         setIsHydrated(true);
       });
 
-    // Auto-poll ${SCRIPT_URL}?t=${Date.now()} every 30 seconds in the background
+    // Poll GET /api/status every 15 seconds so live token number and window status stay synced
     const pollInterval = window.setInterval(() => {
       void refreshLiveSheetState();
-    }, 30000);
+    }, 15000);
 
     const onWindowFocus = () => {
       void refreshLiveSheetState();
@@ -154,7 +161,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     };
   }, [applyBackendState, refreshLiveSheetState]);
 
-  // 2. 1-second clock tick for live IST countdown timers
+  // 1-second clock tick for live IST countdown timers
   useEffect(() => {
     const timer = window.setInterval(() => {
       setClockTick(new Date());
@@ -172,7 +179,6 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
 
   const bookingWindowEval = useMemo(() => {
     const baseEval = evaluateBookingWindowIST(settings, bookedCount, clockTick);
-    // Strictly align canBook & effectiveBookingState with backend's authoritative isBookingOpen & withinWindow
     if (isLoadingSheet) {
       return {
         ...baseEval,
@@ -206,7 +212,15 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     nextToken !== null ? Math.max(1, bookedCount > 0 ? nextToken - 1 : 1) : 1;
 
   const bookAppointment = useCallback(
-    async (input: { patientName: string; mobile: string; problem: string }) => {
+    async (input: {
+      name: string;
+      phone: string;
+      website: string;
+      formFillMs: number;
+      mathA: number;
+      mathB: number;
+      mathAnswer: number;
+    }) => {
       if (bookingLockRef.current) {
         throw new Error('Booking already in progress.');
       }
@@ -217,13 +231,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       setIsSubmittingBooking(true);
 
       try {
-        const result = await sheetService.bookPatientToken({
-          name: input.patientName,
-          phone: input.mobile,
-          problem: input.problem,
-          currentSettings: settings,
-        });
-        // Immediately re-fetch GET (?t=${Date.now()}) so the next patient sees the updated nextToken
+        const result = await sheetService.bookPatientToken(input);
         await refreshLiveSheetState();
         setLatestReceipt(result.appointment);
         return result.appointment;
@@ -232,7 +240,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         setIsSubmittingBooking(false);
       }
     },
-    [isBookingOpen, refreshLiveSheetState, settings]
+    [isBookingOpen, refreshLiveSheetState]
   );
 
   const openAdminEditModal = useCallback(() => {
@@ -242,15 +250,6 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   const closeAdminEditModal = useCallback(() => {
     setIsAdminEditOpen(false);
   }, []);
-
-  const saveClinicSettings = useCallback(
-    async (next: ClinicSettings) => {
-      await sheetService.updateSettings(next);
-      // Immediately re-fetch GET (?t=${Date.now()}) after saving settings
-      await refreshLiveSheetState();
-    },
-    [refreshLiveSheetState]
-  );
 
   const contextValue = useMemo<ClinicContextValue>(
     () => ({
@@ -263,7 +262,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       preselectedProblem,
       setPreselectedProblem,
       settings,
-      appointments,
+      cms,
       bookedCount,
       dailyLimit,
       remainingSlots,
@@ -284,7 +283,6 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       isAdminEditOpen,
       openAdminEditModal,
       closeAdminEditModal,
-      saveClinicSettings,
     }),
     [
       isHydrated,
@@ -295,7 +293,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       toggleLanguage,
       preselectedProblem,
       settings,
-      appointments,
+      cms,
       bookedCount,
       dailyLimit,
       remainingSlots,
@@ -313,7 +311,6 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       isAdminEditOpen,
       openAdminEditModal,
       closeAdminEditModal,
-      saveClinicSettings,
     ]
   );
 

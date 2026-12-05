@@ -1,0 +1,26 @@
+{
+  "cms": {
+    "Clinic_Name": "Arogya Heritage Clinic",
+    "Doctor_Name": "Dr. Raghavendra Sharma",
+    "Qualification": "MBBS, MD — General & Family Medicine (14+ Yrs Exp.)",
+    "Location_Address": "Main Road, Civil Lines, Near City Hospital — 226001",
+    "Map_Link": "https://maps.google.com/?q=Civil+Lines+Hospital",
+    "Phone_Number": "+91 98765 43210",
+    "WhatsApp_Number": "919876543210",
+    "Clinic_Timings_Text": "Mon – Sat · 10:00 AM – 06:30 PM IST",
+    "Announcement_Banner": "Online OPD Token Booking is open daily from 07:00 AM to 09:00 AM IST. Please arrive 15 minutes before your expected token time."
+  },
+  "settings": {
+    "Daily_Limit": 300,
+    "OPD_Start_Time": "10:00",
+    "Patients_Per_Hour": 8,
+    "Booking_Status": "OPEN",
+    "Booking_Start_Time": "07:00",
+    "Booking_End_Time": "09:00"
+  },
+  "session_3f436b0e-df75-42a0-9b3b-160656bad097": {
+    "token": "3f436b0e-df75-42a0-9b3b-160656bad097",
+    "createdAt": 1796474021118,
+    "expiresAt": 1796495621118
+  }
+}

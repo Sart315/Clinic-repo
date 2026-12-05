@@ -18,9 +18,9 @@ import { IndianTestimonial, clinicConfig } from '@/src/config/clinicConfig';
 import { useClinic } from '@/src/context/ClinicContext';
 
 export function PatientReviewsSection() {
-  const { language } = useClinic();
+  const { language, cms } = useClinic();
   const isHi = language === 'hi';
-  const { indianTestimonials, branding } = clinicConfig;
+  const { indianTestimonials } = clinicConfig;
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [activeIndex, setActiveIndex] = useState<number>(0);
@@ -53,6 +53,12 @@ export function PatientReviewsSection() {
       setActiveIndex(bounded);
     }
   }, [activeIndex, indianTestimonials.length]);
+
+  const cleanWhatsApp = (cms.WhatsApp_Number || '').replace(/\D/g, '');
+  const safeMapLink =
+    cms.Map_Link && /^https?:\/\//i.test(cms.Map_Link.trim())
+      ? cms.Map_Link.trim()
+      : 'https://maps.google.com';
 
   return (
     <>
@@ -282,7 +288,7 @@ export function PatientReviewsSection() {
         )}
       </section>
 
-      {/* End of Home Page: Clinic Location & Quick Separate Page Links */}
+      {/* End of Home Page: Live CMS Clinic Location, Map Link, WhatsApp & Timings */}
       <section
         id="location"
         aria-labelledby="location-heading"
@@ -299,11 +305,10 @@ export function PatientReviewsSection() {
                   id="location-heading"
                   className="mt-2 font-display text-3xl font-bold tracking-tight text-[#0F172A] sm:text-4xl"
                 >
-                  {isHi ? branding.clinicNameHi : branding.clinicName}
+                  {cms.Clinic_Name}
                 </h2>
                 <p className="mt-2 text-sm font-medium text-[#475569]">
-                  {isHi ? branding.doctorNameHi : branding.doctorName} ·{' '}
-                  {branding.qualifications.degree}
+                  {cms.Doctor_Name} · {cms.Qualification}
                 </p>
 
                 <div className="mt-6 space-y-4 text-sm text-[#0F172A]">
@@ -313,9 +318,7 @@ export function PatientReviewsSection() {
                     </span>
                     <div>
                       <p className="font-bold">{isHi ? 'पता' : 'Clinic Address'}</p>
-                      <p className="text-[#475569]">
-                        {isHi ? branding.locationHi : branding.locationEn}
-                      </p>
+                      <p className="text-[#475569]">{cms.Location_Address}</p>
                     </div>
                   </div>
 
@@ -325,9 +328,7 @@ export function PatientReviewsSection() {
                     </span>
                     <div>
                       <p className="font-bold">{isHi ? 'ओपीडी समय' : 'OPD Consultation Hours'}</p>
-                      <p className="text-[#475569]">
-                        {isHi ? branding.opdHoursDisplayHi : branding.opdHoursDisplayEn}
-                      </p>
+                      <p className="text-[#475569]">{cms.Clinic_Timings_Text}</p>
                     </div>
                   </div>
 
@@ -336,9 +337,10 @@ export function PatientReviewsSection() {
                       <Phone className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <div>
-                      <p className="font-bold">{isHi ? 'रिसेप्शन फ़ोन' : 'Reception Desk'}</p>
+                      <p className="font-bold">{isHi ? 'रिसेप्शन फ़ोन एवं व्हाट्सएप' : 'Reception Desk & WhatsApp'}</p>
                       <p className="font-mono font-semibold tabular-nums text-[#475569]">
-                        {branding.phoneDisplay}
+                        {cms.Phone_Number}
+                        {cleanWhatsApp ? ` · WhatsApp: +${cleanWhatsApp}` : ''}
                       </p>
                     </div>
                   </div>
@@ -356,20 +358,26 @@ export function PatientReviewsSection() {
                   </span>
                   <ArrowRight className="relative z-10 h-4 w-4" aria-hidden="true" />
                 </Link>
-                <Link
-                  href="/services"
-                  prefetch={true}
+
+                <a
+                  href={safeMapLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="clinic-btn-secondary inline-flex min-h-[48px] items-center justify-center whitespace-nowrap rounded-xl border border-[#CBD5E1] px-5 py-2.5 text-sm font-bold text-[#0F172A] hover:border-[#2E5BFF] hover:text-[#1D4ED8]"
                 >
-                  {isHi ? 'सभी सेवाएं देखें' : 'View All Treatments'}
-                </Link>
-                <Link
-                  href="/about"
-                  prefetch={true}
-                  className="clinic-btn-secondary inline-flex min-h-[48px] items-center justify-center whitespace-nowrap rounded-xl border border-[#CBD5E1] px-5 py-2.5 text-sm font-bold text-[#0F172A] hover:border-[#2E5BFF] hover:text-[#1D4ED8]"
-                >
-                  {isHi ? 'हमारे बारे में' : 'About Doctor'}
-                </Link>
+                  {isHi ? 'गूगल मैप्स में खोलें' : 'Open Google Maps'}
+                </a>
+
+                {cleanWhatsApp && (
+                  <a
+                    href={`https://wa.me/${cleanWhatsApp}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="clinic-btn-secondary inline-flex min-h-[48px] items-center justify-center whitespace-nowrap rounded-xl border border-[#CBD5E1] px-5 py-2.5 text-sm font-bold text-[#0F172A] hover:border-[#2E5BFF] hover:text-[#1D4ED8]"
+                  >
+                    {isHi ? 'व्हाट्सएप सहायता' : 'WhatsApp Clinic'}
+                  </a>
+                )}
               </div>
             </div>
 
@@ -404,7 +412,7 @@ export function PatientReviewsSection() {
                   <MapPin className="h-7 w-7" />
                 </div>
                 <p className="mt-3 rounded-xl border border-[#E2E8F0] bg-white/95 px-3.5 py-1.5 font-display text-base font-bold text-[#0F172A] shadow-xs">
-                  {isHi ? branding.clinicNameHi : branding.clinicName}
+                  {cms.Clinic_Name}
                 </p>
               </div>
 

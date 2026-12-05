@@ -5,14 +5,13 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   ArrowRight,
-  FileSpreadsheet,
   Globe,
+  Megaphone,
   Menu,
-  SlidersHorizontal,
+  Shield,
   Stethoscope,
   X,
 } from 'lucide-react';
-import { clinicConfig } from '@/src/config/clinicConfig';
 import { useClinic } from '@/src/context/ClinicContext';
 
 export function Navbar() {
@@ -22,8 +21,7 @@ export function Navbar() {
     language,
     toggleLanguage,
     nextTokenNumber,
-    dailySheetName,
-    openAdminEditModal,
+    cms,
   } = useClinic();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -48,6 +46,19 @@ export function Navbar() {
 
   return (
     <>
+      {/* Live CMS Announcement Banner */}
+      {cms.Announcement_Banner && cms.Announcement_Banner.trim().length > 0 && (
+        <div
+          data-testid="cms-announcement-banner"
+          className="border-b border-[#1E3A8A]/20 bg-[#0F172A] px-4 py-2 text-center text-xs font-medium text-white"
+        >
+          <div className="mx-auto flex max-w-[1260px] items-center justify-center gap-2">
+            <Megaphone className="h-3.5 w-3.5 shrink-0 text-[#FDE68A]" aria-hidden="true" />
+            <span>{cms.Announcement_Banner}</span>
+          </div>
+        </div>
+      )}
+
       <header
         className={`sticky top-0 z-40 w-full transform-gpu transition-colors duration-200 ${
           isHome
@@ -56,7 +67,7 @@ export function Navbar() {
         }`}
       >
         <div className="mx-auto flex h-16 max-w-[1260px] items-center justify-between gap-4 px-4 sm:h-[72px] sm:px-6 lg:gap-8 lg:px-8">
-          {/* Zone 1: Clinic Wordmark */}
+          {/* Zone 1: Clinic Wordmark (Live from CMS) */}
           <div className="flex items-center gap-3">
             <Link
               href="/"
@@ -72,34 +83,35 @@ export function Navbar() {
               >
                 <Stethoscope className="h-4 w-4" strokeWidth={2.3} />
               </span>
-              <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap">
-                {isHi ? clinicConfig.branding.clinicNameHi : clinicConfig.branding.clinicName}
+              <span
+                data-testid="navbar-clinic-name"
+                className="font-display text-lg font-bold tracking-tight whitespace-nowrap"
+              >
+                {cms.Clinic_Name}
               </span>
             </Link>
 
-            {/* Live Next Available Token Pill (Synced with Today's Google Sheet Tab) */}
+            {/* Live Next Available Token Indicator */}
             <span
               data-testid="navbar-serving-token"
-              className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold tabular-nums lg:inline-flex ${
-                isHome
-                  ? 'border border-white/25 bg-white/12 text-white'
-                  : 'border border-[#DBEAFE] bg-[#EFF6FF] text-[#1D4ED8]'
+              className={`hidden items-center gap-1.5 text-xs font-semibold tabular-nums lg:inline-flex ${
+                isHome ? 'text-white/90' : 'text-[#1D4ED8]'
               }`}
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" aria-hidden="true" />
+              <span aria-hidden="true">·</span>
               <span>
                 {isLoadingSheet || nextTokenNumber === null
                   ? isHi
                     ? 'टोकन लोड हो रहा है…'
                     : 'Loading Token…'
                   : isHi
-                    ? `अगला लाइव टोकन #${nextTokenNumber}`
-                    : `Next Live Token #${nextTokenNumber}`}
+                    ? `अगला टोकन #${nextTokenNumber}`
+                    : `Next Token #${nextTokenNumber}`}
               </span>
             </span>
           </div>
 
-          {/* Zone 2: Separate Page Navigation Links */}
+          {/* Zone 2: Primary Page Navigation Links */}
           <nav
             aria-label="Primary Navigation"
             className="hidden items-center gap-8 text-sm font-medium md:flex"
@@ -127,7 +139,7 @@ export function Navbar() {
             })}
           </nav>
 
-          {/* Zone 3: Language Switcher Button + CTA + 3-Lines Hamburger Drawer Button */}
+          {/* Zone 3: Language Switcher + Book CTA + 3-Line Hamburger Menu (☰) */}
           <div className="flex shrink-0 items-center gap-2.5">
             <button
               type="button"
@@ -157,11 +169,11 @@ export function Navbar() {
               <ArrowRight className="relative z-10 h-4 w-4" aria-hidden="true" />
             </Link>
 
-            {/* 3-Lines Hamburger Menu Button */}
+            {/* 3-Line Hamburger Menu Button (☰) */}
             <button
               type="button"
               data-testid="hamburger-menu-btn"
-              aria-label={drawerOpen ? 'Close 3-lines navigation drawer' : 'Open 3-lines navigation drawer'}
+              aria-label={drawerOpen ? 'Close navigation menu' : 'Open 3-line navigation menu'}
               aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen((prev) => !prev)}
               className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
@@ -176,7 +188,7 @@ export function Navbar() {
         </div>
       </header>
 
-      {/* 3-Lines Slide-Out Navigation Drawer with Direct Lower-Side Admin Edit Button */}
+      {/* 3-Line Hamburger Drawer with "Admin Panel" option */}
       {drawerOpen && (
         <div
           role="dialog"
@@ -193,7 +205,7 @@ export function Navbar() {
             <div>
               <div className="flex items-center justify-between border-b border-[#F1F5F9] pb-4">
                 <span className="font-display text-base font-bold text-[#0F172A]">
-                  {isHi ? clinicConfig.branding.clinicNameHi : clinicConfig.branding.clinicName}
+                  {cms.Clinic_Name}
                 </span>
                 <button
                   type="button"
@@ -227,27 +239,18 @@ export function Navbar() {
               </nav>
             </div>
 
-            {/* Very Bottom (Lower Side) of 3-Lines Drawer: Direct Admin Edit Panel Access */}
-            <div className="space-y-2.5 border-t border-[#F1F5F9] pt-4">
-              <div className="flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-[#2F4841]" aria-hidden="true" />
-                <span>
-                  Daily Sheet: <strong className="font-mono text-[#0F172A]">{dailySheetName}</strong>
-                </span>
-              </div>
-
-              <button
-                type="button"
+            {/* Bottom of 3-Line Hamburger Menu: "Admin Panel" Page Link */}
+            <div className="border-t border-[#F1F5F9] pt-4">
+              <Link
+                href="/admin"
+                prefetch={true}
                 data-testid="hamburger-admin-login-btn"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  openAdminEditModal();
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2F4841] px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition-opacity hover:opacity-95"
+                onClick={() => setDrawerOpen(false)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F172A] px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition-opacity hover:opacity-95"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Open Admin Edit Panel</span>
-              </button>
+                <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Admin Panel</span>
+              </Link>
             </div>
           </div>
         </div>

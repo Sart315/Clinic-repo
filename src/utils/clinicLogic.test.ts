@@ -13,6 +13,7 @@ import {
   normalizeIndianMobile,
   normalizeTime24,
   sanitizeInput,
+  toEnglishOnlySheetProblem,
   validateBookingInput,
   validateIndianMobile,
 } from './clinicLogic';
@@ -25,6 +26,22 @@ test('calculateExpectedTime follows OPD Start + ((Token - 1) * (60 / PatientsPer
   assert.equal(calculateExpectedTime('09:30', 9, 8), '10:30 AM IST');
   assert.equal(calculateExpectedTime('09:30', 41, 8), '02:30 PM IST');
   assert.equal(calculateExpectedTime('10:00', 7, 6), '11:00 AM IST');
+});
+
+test('toEnglishOnlySheetProblem strips Hindi text and bilingual slash while keeping English problem', () => {
+  assert.equal(
+    toEnglishOnlySheetProblem('Fever, Cold & Cough / बुखार, सर्दी और खांसी'),
+    'Fever, Cold & Cough'
+  );
+  assert.equal(
+    toEnglishOnlySheetProblem('General Consultation / सामान्य जांच व रिपोर्ट दिखाएं'),
+    'General Consultation'
+  );
+  assert.equal(
+    toEnglishOnlySheetProblem('BP, Sugar (Diabetes) & Thyroid / बीपी, शुगर और थायराइड'),
+    'BP, Sugar (Diabetes) & Thyroid'
+  );
+  assert.equal(toEnglishOnlySheetProblem('बुखार और सिरदर्द'), 'General Consultation');
 });
 
 test('normalizeTime24 handles HH:mm:ss, single-digit hours, 12h AM/PM, and Google Sheets ISO dates', () => {
@@ -77,13 +94,17 @@ test('validateBookingInput rejects invalid payloads and sanitizes valid payloads
   assert.equal(valid.sanitized?.mobile, '9876543210');
 });
 
-test('getSmartNextTokenNumber starts from Token #1 on empty sheet and prevents manual entry collisions', () => {
+test('getSmartNextTokenNumber starts from Token #1 on empty sheet and ignores corrupted Date timestamps', () => {
   // Fresh daily sheet with 0 rows starts at Token #1
   assert.equal(getSmartNextTokenNumber([], 0), 1);
 
   // Website booked #1, secretary manually typed walk-in as Token #2
   const rowsWithManualToken2 = [{ tokenNo: 1 }, { tokenNo: 2 }];
   assert.equal(getSmartNextTokenNumber(rowsWithManualToken2, 2), 3);
+
+  // Corrupted Unix Date timestamp (e.g. 1796322600001) in Column A is ignored
+  const rowsWithCorruptedTimestamp = [{ tokenNo: 1 }, { tokenNo: 2 }, { tokenNo: 1796322600001 }];
+  assert.equal(getSmartNextTokenNumber(rowsWithCorruptedTimestamp, 3), 4);
 
   // Secretary typed a walk-in row without filling tokenNo (so highestTokenNo=1, but totalTodayRows=2)
   const rowsWithBlankManualToken = [{ tokenNo: 1 }, { tokenNo: 0 }];
@@ -216,4 +237,239 @@ test('getISTClockDisplay returns exact 12h time and analog hand angles in IST', 
   assert.equal(clock.hourDeg, 285);
   assert.equal(clock.minuteDeg, 180);
   assert.equal(clock.secondDeg, 0);
+});
+
+test('Netlify Function API enforces 401 admin auth, bot protection, public PII exclusion, and 7-day blob cleanup', async () => {
+  const { handleApiRequest, getClinicBlobsStore, DEFAULT_SETTINGS, DEFAULT_CMS } = await import(
+    '../../netlify/functions/api.mjs'
+  );
+  const store = await getClinicBlobsStore();
+
+  // Seed settings with a 24h window so booking can be tested at any hour
+  await store.setJSON('settings', {
+    ...DEFAULT_SETTINGS,
+    Booking_Status: 'OPEN',
+    Booking_Start_Time: '00:00',
+    Booking_End_Time: '00:00',
+  });
+  await store.setJSON('cms', DEFAULT_CMS);
+
+  // Seed an old day blob (>7 days ago) to verify automatic 7-day cleanup
+  await store.setJSON('day_2020-01-01', {
+    patients: [{ token: 1, name: 'Old Patient', phone: '9876543210', visited: true }],
+  });
+
+  // 1. Unauthenticated admin endpoints MUST return 401 Unauthorized
+  const unauthAdmin = await handleApiRequest({
+    method: 'GET',
+    url: 'http://localhost:3000/api/admin',
+    headers: {},
+    bodyText: '',
+  });
+  assert.equal(unauthAdmin.status, 401);
+
+  const unauthToggle = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/toggle-visited',
+    headers: {},
+    bodyText: JSON.stringify({ action: 'toggleVisited', tokenNumber: 1, visited: true }),
+  });
+  assert.equal(unauthToggle.status, 401);
+
+  // 2. Wrong password returns 401; valid password returns session UUID token
+  const badLogin = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/login',
+    headers: {},
+    bodyText: JSON.stringify({ password: 'wrong-password' }),
+  });
+  assert.equal(badLogin.status, 401);
+
+  const expectedPwd = process.env.ADMIN_PASSWORD || 'admin123';
+  const goodLogin = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/login',
+    headers: {},
+    bodyText: JSON.stringify({ password: expectedPwd }),
+  });
+  assert.equal(goodLogin.status, 200);
+  assert.equal(goodLogin.json.success, true);
+  const sessionToken = goodLogin.json.token;
+  assert.ok(/^[0-9a-fA-F-]{36}$/.test(sessionToken));
+
+  // Clear today's queue before testing bookings
+  const statusBefore = await handleApiRequest({
+    method: 'GET',
+    url: 'http://localhost:3000/api/status',
+    headers: {},
+    bodyText: '',
+  });
+  const todayDate = statusBefore.json.date;
+  await store.setJSON(`day_${todayDate}`, { patients: [] });
+
+  // 3. Bot protection checks on POST /api/book
+  // 3a. Honeypot filled -> 400
+  const honeypotRes = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/book',
+    headers: {},
+    bodyText: JSON.stringify({
+      name: 'Bot User',
+      phone: '9876543210',
+      website: 'https://spam.example.com',
+      formFillMs: 4500,
+      mathA: 4,
+      mathB: 3,
+      mathAnswer: 7,
+    }),
+  });
+  assert.equal(honeypotRes.status, 400);
+
+  // 3b. Submission faster than 2000ms -> 400
+  const fastRes = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/book',
+    headers: {},
+    bodyText: JSON.stringify({
+      name: 'Fast Bot',
+      phone: '9876543210',
+      website: '',
+      formFillMs: 900,
+      mathA: 4,
+      mathB: 3,
+      mathAnswer: 7,
+    }),
+  });
+  assert.equal(fastRes.status, 400);
+
+  // 3c. Wrong math answer -> 400
+  const badMathRes = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/book',
+    headers: {},
+    bodyText: JSON.stringify({
+      name: 'Wrong Math',
+      phone: '9876543210',
+      website: '',
+      formFillMs: 3200,
+      mathA: 4,
+      mathB: 3,
+      mathAnswer: 9,
+    }),
+  });
+  assert.equal(badMathRes.status, 400);
+
+  // 3d. Valid human booking -> 200 Token #1
+  const validBook = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/book',
+    headers: {},
+    bodyText: JSON.stringify({
+      name: 'Aarav Verma',
+      phone: '9123456789',
+      website: '',
+      formFillMs: 3500,
+      mathA: 4,
+      mathB: 3,
+      mathAnswer: 7,
+    }),
+  });
+  assert.equal(validBook.status, 200);
+  assert.equal(validBook.json.token, 1);
+
+  // 3e. Duplicate phone number on the same day -> 409 Conflict
+  const dupBook = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/book',
+    headers: {},
+    bodyText: JSON.stringify({
+      name: 'Aarav Again',
+      phone: '9123456789',
+      website: '',
+      formFillMs: 3600,
+      mathA: 2,
+      mathB: 5,
+      mathAnswer: 7,
+    }),
+  });
+  assert.equal(dupBook.status, 409);
+
+  // 4. Public GET /api/status must NEVER leak patient names or phone numbers
+  const publicRes = await handleApiRequest({
+    method: 'GET',
+    url: 'http://localhost:3000/api/status',
+    headers: {},
+    bodyText: '',
+  });
+  assert.equal(publicRes.status, 200);
+  assert.equal(publicRes.json.bookedCount, 1);
+  assert.equal(publicRes.json.nextToken, 2);
+  assert.equal('patients' in publicRes.json, false);
+  assert.equal(JSON.stringify(publicRes.json).includes('Aarav Verma'), false);
+  assert.equal(JSON.stringify(publicRes.json).includes('9123456789'), false);
+
+  // 5. Old blob (>7 days ago) was automatically deleted
+  const oldBlob = await store.get('day_2020-01-01', { type: 'json' });
+  assert.equal(oldBlob, null);
+
+  // 6. Authenticated admin endpoints: toggleVisited, updateSettings (preserves queue), updateCMS
+  const toggleRes = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/toggle-visited',
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    bodyText: JSON.stringify({
+      action: 'toggleVisited',
+      date: todayDate,
+      tokenNumber: 1,
+      visited: true,
+    }),
+  });
+  assert.equal(toggleRes.status, 200);
+  assert.equal(toggleRes.json.visitedCount, 1);
+  assert.equal(toggleRes.json.patients[0].visited, true);
+
+  const settingsRes = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/settings',
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    bodyText: JSON.stringify({
+      action: 'updateSettings',
+      settings: {
+        Daily_Limit: 250,
+        OPD_Start_Time: '10:30',
+        Patients_Per_Hour: 10,
+        Booking_Status: 'OPEN',
+        Booking_Start_Time: '00:00',
+        Booking_End_Time: '23:59',
+      },
+    }),
+  });
+  assert.equal(settingsRes.status, 200);
+  assert.equal(settingsRes.json.settings.Daily_Limit, 250);
+  // Queue was NOT reset when saving timing settings
+  assert.equal(settingsRes.json.bookedCount, 1);
+  assert.equal(settingsRes.json.patients.length, 1);
+
+  const cmsRes = await handleApiRequest({
+    method: 'POST',
+    url: 'http://localhost:3000/api/cms',
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    bodyText: JSON.stringify({
+      action: 'updateCMS',
+      cms: {
+        ...DEFAULT_CMS,
+        Clinic_Name: 'Arogya Heritage Medical Centre',
+      },
+    }),
+  });
+  assert.equal(cmsRes.status, 200);
+  assert.equal(cmsRes.json.cms.Clinic_Name, 'Arogya Heritage Medical Centre');
+
+  // Restore default seed settings & CMS after test
+  await store.setJSON('settings', {
+    ...DEFAULT_SETTINGS,
+    Booking_Start_Time: '00:00',
+    Booking_End_Time: '23:59',
+  });
+  await store.setJSON('cms', DEFAULT_CMS);
 });

@@ -193,11 +193,34 @@ export function hasDuplicateBookingForDate(
 }
 
 /**
+ * Converts a bilingual problem label (e.g., "Fever, Cold & Cough / बुखार, सर्दी और खांसी")
+ * into strictly English-only text ("Fever, Cold & Cough") for saving in Google Sheets,
+ * while keeping the website UI bilingual (English + Hindi).
+ */
+export function toEnglishOnlySheetProblem(rawProblem: string): string {
+  if (typeof rawProblem !== 'string') return 'General Consultation';
+  const unquoted = rawProblem.replace(/^'+/, '').trim();
+  if (!unquoted) return 'General Consultation';
+
+  // Take the English segment before " / " if bilingual separator is present
+  const primarySegment = unquoted.split(/\s*\/\s*/)[0] || unquoted;
+
+  // Strip any remaining Devanagari characters (U+0900..U+097F) and tidy punctuation
+  const englishOnly = primarySegment
+    .replace(/[\u0900-\u097F]+/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[:\-–—,\s]+|[:\-–—,\s]+$/g, '')
+    .trim();
+
+  return englishOnly || 'General Consultation';
+}
+
+/**
  * Smart Next-Token Logic (Anti-Collision with Manual Secretary Sheet Entries):
  * Starts at Token #1 on a fresh day (when today's Google Sheet tab has 0 rows).
  * Whenever rows exist in today's Google Sheet tab (whether booked online or manually typed
  * by the secretary directly in the sheet), scans all of today's rows, finds BOTH:
- * - highestTokenNo (highest numeric token number among today's rows)
+ * - highestTokenNo (highest valid numeric token number <= 10000 among today's rows, ignoring Date timestamps)
  * - totalTodayRows (total count of today's filled rows)
  * and assigns Math.max(highestTokenNo, totalTodayRows) + 1.
  */
@@ -207,7 +230,11 @@ export function getSmartNextTokenNumber(
 ): number {
   const highestTokenNo = todayAppointments.reduce((max, item) => {
     const num = Number(item.tokenNo);
-    return Number.isFinite(num) && num > max ? Math.floor(num) : max;
+    if (!Number.isFinite(num) || num < 1) return max;
+    const intNum = Math.floor(num);
+    // Ignore corrupted Unix ms timestamps (e.g. 1796322600001 from a Date cell in Column A)
+    if (intNum > 10000) return max;
+    return intNum > max ? intNum : max;
   }, 0);
 
   const explicitRowCount =

@@ -29,6 +29,7 @@ export function DoctorHero3D() {
     remainingSlots,
     dailyLimit,
     settings,
+    cms,
     nextToken,
     expectedTime,
     isBookingOpen,
@@ -42,6 +43,13 @@ export function DoctorHero3D() {
   const { branding, trustMetrics } = clinicConfig;
   const { qualifications } = branding;
 
+  const liveClinicName = cms.Clinic_Name || (isHi ? branding.clinicNameHi : branding.clinicName);
+  const liveDoctorName = cms.Doctor_Name || (isHi ? branding.doctorNameHi : branding.doctorName);
+  const liveQualification = cms.Qualification || qualifications.degree;
+  const liveLocation = cms.Location_Address || (isHi ? branding.locationHi : branding.locationEn);
+  const livePhone = cms.Phone_Number || branding.phoneDisplay;
+  const liveTimings = cms.Clinic_Timings_Text || (isHi ? branding.opdHoursDisplayHi : branding.opdHoursDisplayEn);
+
   // Prefetch booking and about routes immediately for instant <50ms button reaction
   useEffect(() => {
     router.prefetch('/book');
@@ -49,8 +57,8 @@ export function DoctorHero3D() {
     router.prefetch('/services');
   }, [router]);
 
-  // Dynamically extract numeric years of experience from clinicConfig
-  const expDigitsMatch = qualifications.experienceEn.match(/^(\d+)/);
+  // Dynamically extract numeric years of experience
+  const expDigitsMatch = (liveQualification + ' ' + qualifications.experienceEn).match(/(\d+)\s*\+?\s*(?:Yrs|Years)/i);
   const experienceYears = expDigitsMatch ? expDigitsMatch[1] : '14';
 
   // Ultra-fast 165fps GPU transform parallax with zero layout reads (no getBoundingClientRect)
@@ -123,10 +131,10 @@ export function DoctorHero3D() {
             {/* Small Clinic Pill Near Top */}
             <div className="relative z-30 pt-1 pl-[27%]">
               <div className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/12 px-3 py-0.5 text-[11px] font-semibold tracking-wide text-white/95 backdrop-blur-xs">
-                <span>{isHi ? branding.clinicNameHi : branding.clinicName}</span>
+                <span>{liveClinicName}</span>
                 <span aria-hidden="true" className="opacity-70">•</span>
                 <span className="text-white/90">
-                  {isHi ? branding.doctorNameHi : branding.doctorName}
+                  {liveDoctorName}
                 </span>
               </div>
             </div>
@@ -159,7 +167,7 @@ export function DoctorHero3D() {
             >
               <Image
                 src={clinicMedia.doctorCutout}
-                alt={`${branding.doctorName} — ${branding.doctorTitleEn}`}
+                alt={`${liveDoctorName} — ${branding.doctorTitleEn}`}
                 fill
                 priority
                 quality={82}
@@ -216,7 +224,7 @@ export function DoctorHero3D() {
                 <div className="mt-3 rounded-xl border border-white/20 bg-white/10 px-2.5 py-2 backdrop-blur-xs">
                   <p className="flex items-center gap-1.5 text-[11px] font-bold text-[#FDE68A]">
                     <GraduationCap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{qualifications.degree}</span>
+                    <span className="truncate">{liveQualification}</span>
                   </p>
                   <p className="mt-0.5 truncate text-[10px] font-medium text-white/85">
                     {qualifications.registrationNo}
@@ -228,7 +236,7 @@ export function DoctorHero3D() {
             {/* LAYER 3B (Z-30 RIGHT OF DOCTOR): COMPACT INTRO + SIDE-BY-SIDE BOOK OPD TOKEN BUTTON */}
             <div className="absolute right-0 bottom-[102px] left-[55.5%] z-30 max-w-[440px]">
               <p className="text-xs font-bold tracking-wider text-[#FDE68A] uppercase">
-                {isHi ? branding.doctorNameHi : branding.doctorName} ·{' '}
+                {liveDoctorName} ·{' '}
                 {isHi ? branding.doctorTitleHi : 'Senior Specialist & Family Physician'}
               </p>
 
@@ -272,9 +280,9 @@ export function DoctorHero3D() {
             {/* Top Clinic Pill */}
             <div className="relative z-30 mb-1 flex justify-center">
               <div className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/12 px-3 py-0.5 text-[11px] font-semibold text-white/95">
-                <span>{isHi ? branding.clinicNameHi : branding.clinicName}</span>
+                <span>{liveClinicName}</span>
                 <span aria-hidden="true">•</span>
-                <span>{isHi ? branding.doctorNameHi : branding.doctorName}</span>
+                <span>{liveDoctorName}</span>
               </div>
             </div>
 
@@ -294,7 +302,7 @@ export function DoctorHero3D() {
                 <div className="relative h-[245px] w-[210px] sm:h-[300px] sm:w-[255px]">
                   <Image
                     src={clinicMedia.doctorCutout}
-                    alt={`${branding.doctorName} — ${branding.doctorTitleEn}`}
+                    alt={`${liveDoctorName} — ${branding.doctorTitleEn}`}
                     fill
                     priority
                     quality={82}
@@ -317,7 +325,7 @@ export function DoctorHero3D() {
                   </span>
                 </div>
                 <p className="truncate text-[10px] font-bold text-[#FDE68A]">
-                  {qualifications.degree}
+                  {liveQualification}
                 </p>
               </div>
 
@@ -489,7 +497,7 @@ export function DoctorHero3D() {
                     {isHi ? 'ओपीडी समय' : 'OPD Hours'}
                   </p>
                   <p className="truncate text-[11px] text-[#475569]">
-                    {isHi ? branding.opdHoursDisplayHi : branding.opdHoursDisplayEn}
+                    {liveTimings}
                   </p>
                 </div>
               </div>
@@ -503,7 +511,7 @@ export function DoctorHero3D() {
                     {isHi ? 'क्लिनिक पता' : 'Clinic Location'}
                   </p>
                   <p className="truncate text-[11px] text-[#475569]">
-                    {isHi ? branding.locationHi : branding.locationEn}
+                    {liveLocation}
                   </p>
                 </div>
               </div>
@@ -531,7 +539,7 @@ export function DoctorHero3D() {
                 <span>{isHi ? qualifications.languagesHi : qualifications.languagesEn}</span>
               </span>
               <span className="font-semibold text-[#0F172A]">
-                {branding.phoneDisplay}
+                {livePhone}
               </span>
             </div>
           </div>
